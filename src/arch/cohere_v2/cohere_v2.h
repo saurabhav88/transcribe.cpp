@@ -27,6 +27,7 @@
 #include "transcribe-mel.h"
 #include "transcribe-model.h"
 #include "transcribe-session.h"
+#include "transcribe/whisper.h"  // transcribe_cohere_v2_progress_callback (EnviousWispr fork)
 #include "weights.h"
 
 #include <memory>
@@ -102,6 +103,11 @@ struct CohereV2Session final : public transcribe_session {
     std::vector<float>                    mel_buf;
     // Decoder caches, reused across runs / chunks (index = batch stream).
     std::vector<std::unique_ptr<KvCache>> caches;
+
+    // EnviousWispr #5414: observation-only per-piece progress
+    // (transcribe_cohere_v2_set_progress_callback).
+    transcribe_cohere_v2_progress_callback ew_progress_cb       = nullptr;
+    void *                                 ew_progress_userdata = nullptr;
 
     CohereV2Session() = default;
     ~CohereV2Session() override;

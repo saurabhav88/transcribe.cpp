@@ -256,6 +256,32 @@ TRANSCRIBE_API transcribe_status transcribe_whisper_set_progress_callback(struct
                                                                           transcribe_whisper_progress_callback cb,
                                                                           void *                                userdata);
 
+/* ----------------------------------------------------------------------- */
+/* EnviousWispr fork additions (#5414): Cohere Transcribe 2 (cohere_v2)    */
+/* ----------------------------------------------------------------------- */
+
+/*
+ * Observation-only audio progress for cohere_v2 runs started with
+ * transcribe_run. Called on the running thread after every finished
+ * long-form piece with (audio samples done, total audio samples); values are
+ * monotonic within a run and stay below total until the run has finished.
+ * The final call (total, total) is made only when every piece was processed
+ * (status TRANSCRIBE_OK, TRANSCRIBE_ERR_OUTPUT_TRUNCATED or
+ * TRANSCRIBE_ERR_OUTPUT_REPETITION). Nothing is reported for an aborted or
+ * failed piece, or after an abort. A short recording (one piece) gets only
+ * the final call. transcribe_run_batch does not report. Setting a callback
+ * never changes the transcript. Install or clear only while no run is in
+ * flight; keep `userdata` alive until the session is freed or the callback
+ * is cleared. The callback must not call session functions.
+ * Returns:
+ *   TRANSCRIBE_ERR_INVALID_ARG  NULL session or a non-cohere_v2 session.
+ *   TRANSCRIBE_OK               otherwise.
+ */
+typedef void (*transcribe_cohere_v2_progress_callback)(int64_t done_samples, int64_t total_samples, void * userdata);
+
+TRANSCRIBE_API transcribe_status transcribe_cohere_v2_set_progress_callback(
+    struct transcribe_session * session, transcribe_cohere_v2_progress_callback cb, void * userdata);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

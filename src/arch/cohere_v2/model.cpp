@@ -1232,13 +1232,16 @@ void log_alignment_errors(const std::vector<PieceResult> & pieces) {
 // Transcribes one recording (chunked when long) into the session's result
 // slot. Returns OK, ABORTED (partial result kept), OUTPUT_TRUNCATED or
 // OUTPUT_REPETITION (result kept; repetition wins when pieces differ), or an
-// error.
+// error. With report_progress, the session's progress callback (EnviousWispr
+// #5414) sees each finished piece and, only when every piece was processed,
+// the completion; it observes only and never changes the result.
 transcribe_status transcribe_one(CohereV2Session * s,
                                  CohereV2Model *   m,
                                  const float *     pcm,
                                  size_t            n_samples,
                                  const RunConfig & rc,
-                                 bool              allow_dumps) {
+                                 bool              allow_dumps,
+                                 bool              report_progress) {
     const HParams & hp = m->hparams;
     ChunkerParams   cp;
     cp.sample_rate      = hp.fe_sample_rate;
@@ -1261,6 +1264,17 @@ transcribe_status transcribe_one(CohereV2Session * s,
                 spans.size(), desc.c_str());
     }
     const DumpLevel dump = allow_dumps ? rc.dump : DumpLevel::None;
+
+    // EnviousWispr #5414: observation-only progress, in samples. In-loop
+    // reports stay below the total; completion is reported after the loop.
+    const auto progress_cb    = report_progress ? s->ew_progress_cb : nullptr;
+    void * const progress_ud  = s->ew_progress_userdata;
+    const auto   total_i64    = static_cast<int64_t>(n_samples);
+    auto         report_piece = [&](size_t ci) {
+        if (progress_cb != nullptr && ci + 1 < spans.size()) {
+            progress_cb(std::min(static_cast<int64_t>(spans[ci].end), total_i64 - 1), total_i64, progress_ud);
+        }
+    };
 
     std::vector<PieceResult> pieces;
     bool                     aborted = false;
@@ -1294,6 +1308,7 @@ transcribe_status transcribe_one(CohereV2Session * s,
             if (long_form && dump != DumpLevel::None) {
                 transcribe::debug::pop_name_prefix();
             }
+            report_piece(ci);
             continue;
         }
         if (st != TRANSCRIBE_OK) {
@@ -1336,6 +1351,7 @@ transcribe_status transcribe_one(CohereV2Session * s,
             err = st;
             break;
         }
+        report_piece(ci);
     }
     s->t_mel_us    = mel_us;
     s->t_encode_us = enc_us;
@@ -1362,6 +1378,9 @@ transcribe_status transcribe_one(CohereV2Session * s,
     if (aborted) {
         return TRANSCRIBE_ERR_ABORTED;
     }
+    if (progress_cb != nullptr) {
+        progress_cb(total_i64, total_i64, progress_ud);
+    }
     return s->truncation_status();
 }
 
@@ -1386,7 +1405,8 @@ transcribe_status run(transcribe_session *          session,
         return st;
     }
     s->clear_result();
-    return transcribe_one(s, m, pcm, static_cast<size_t>(n_samples), rc, /*allow_dumps=*/true);
+    return transcribe_one(s, m, pcm, static_cast<size_t>(n_samples), rc, /*allow_dumps=*/true,
+                          /*report_progress=*/true);
 }
 
 // ---------------------------------------------------------------------------
@@ -1561,7 +1581,8 @@ transcribe_status run_batch(transcribe_session *          session,
         s->clear_result();
         s->was_truncated         = false;
         s->stopped_on_repetition = false;
-        const auto st = transcribe_one(s, m, pcm[b], static_cast<size_t>(n_samples[b]), rc, /*allow_dumps=*/false);
+        const auto st = transcribe_one(s, m, pcm[b], static_cast<size_t>(n_samples[b]), rc, /*allow_dumps=*/false,
+                                       /*report_progress=*/false);
         any_trunc     = any_trunc || st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED || st == TRANSCRIBE_ERR_OUTPUT_REPETITION;
         if (st == TRANSCRIBE_OK || s->has_result) {
             results[b] = s->capture_result(st);
@@ -1601,3 +1622,16 @@ extern const Arch arch = {
 };
 
 }  // namespace transcribe::cohere_v2
+
+// EnviousWispr #5414 (public ABI in include/transcribe/whisper.h).
+extern "C" transcribe_status transcribe_cohere_v2_set_progress_callback(struct transcribe_session *            session,
+                                                                        transcribe_cohere_v2_progress_callback cb,
+                                                                        void *                                 userdata) {
+    if (session == nullptr || session->model == nullptr || session->model->arch != &transcribe::cohere_v2::arch) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    auto * s                = static_cast<transcribe::cohere_v2::CohereV2Session *>(session);
+    s->ew_progress_cb       = cb;
+    s->ew_progress_userdata = cb != nullptr ? userdata : nullptr;
+    return TRANSCRIBE_OK;
+}
