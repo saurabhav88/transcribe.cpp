@@ -86,9 +86,10 @@ Long audio is split internally (see [Long-form audio](#long-form-audio)).
   returns `TRANSCRIBE_ERR_OUTPUT_TRUNCATED` with the partial transcript
   readable. `n_ctx` can only lower this cap. With the internal chunker, no
   natural speech piece (at most 35 s) comes close to it.
-- There is no repetition stop. The upstream greedy decode has none, so the
-  port does not add one. A piece that starts looping runs to the 512-token cap
-  and returns `OUTPUT_TRUNCATED`.
+- A piece that starts looping stops early with the repeats dropped and returns
+  `TRANSCRIBE_ERR_OUTPUT_REPETITION`; later pieces are still decoded. The
+  upstream greedy decode has no such stop:
+  `TRANSCRIBE_NO_REPETITION_GUARD=1` restores its behavior.
 - Audio shorter than two frame hops (320 samples, 20 ms) is rejected with
   `TRANSCRIBE_ERR_INVALID_ARG`. A trailing long-form sliver that short is
   skipped with a `WARN`.

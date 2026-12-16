@@ -26,6 +26,7 @@
 #include "transcribe-log.h"
 #include "transcribe-mel.h"
 #include "transcribe-meta.h"
+#include "transcribe-repetition-guard.h"
 #include "weights.h"
 
 #include <algorithm>
@@ -818,6 +819,7 @@ struct StreamOut {
     std::vector<int32_t> generated;  // without eos
     bool                 eos       = false;
     bool                 truncated = false;
+    bool                 repeating = false;  // stopped by the repetition guard; repeats already dropped
 };
 
 struct DecodeRequest {
@@ -849,9 +851,11 @@ KvCache * ensure_cache(CohereV2Session * s, CohereV2Model * m, size_t idx, int n
 // (truncated). Polls cancellation between steps; on abort returns
 // TRANSCRIBE_ERR_ABORTED with the tokens generated so far in `outs`.
 //
-// No repetition stop (transcribe::stop_on_repetition): the reference
-// generate() has none, and parity comes first; a looping transcript runs to
-// the cap and is reported as truncated.
+// Repetition guard (transcribe-repetition-guard.h), which the reference
+// generate() does not have: a looping stream stops with the repeats dropped
+// (`repeating`), and a stream that hits the cap while repeating has its tail
+// trimmed. TRANSCRIBE_NO_REPETITION_GUARD=1 restores reference parity. Other
+// streams of a batch are unaffected.
 transcribe_status decode_streams(CohereV2Session *                    s,
                                  CohereV2Model *                      m,
                                  const std::vector<const Encoded *> & encs,
@@ -1058,6 +1062,10 @@ transcribe_status decode_streams(CohereV2Session *                    s,
                 continue;
             }
             outs[b].generated.push_back(am[i]);
+            if (transcribe::stop_on_repetition(outs[b].generated, kTag)) {
+                outs[b].repeating = true;
+                continue;
+            }
             if (cur_len >= req.cap) {
                 outs[b].truncated = true;
                 continue;
@@ -1065,6 +1073,11 @@ transcribe_status decode_streams(CohereV2Session *                    s,
             still.push_back(b);
         }
         active.swap(still);
+    }
+    for (auto & o : outs) {
+        if (o.truncated) {
+            transcribe::trim_repetition_at_budget_stop(o.generated, kTag);
+        }
     }
 
     // ---- teacher-forced logits (debug, full level, single stream) ----
@@ -1106,6 +1119,7 @@ struct PieceResult {
     std::string              align_error;
     int                      n_mel_valid = 0;
     bool                     truncated   = false;
+    bool                     repeating   = false;
 };
 
 void align_piece(CohereV2Model * m, const RunConfig & rc, const Encoded & e, bool dump, PieceResult & pr) {
@@ -1216,8 +1230,9 @@ void log_alignment_errors(const std::vector<PieceResult> & pieces) {
 // ---------------------------------------------------------------------------
 
 // Transcribes one recording (chunked when long) into the session's result
-// slot. Returns OK, ABORTED (partial result kept), OUTPUT_TRUNCATED (result
-// kept), or an error.
+// slot. Returns OK, ABORTED (partial result kept), OUTPUT_TRUNCATED or
+// OUTPUT_REPETITION (result kept; repetition wins when pieces differ), or an
+// error.
 transcribe_status transcribe_one(CohereV2Session * s,
                                  CohereV2Model *   m,
                                  const float *     pcm,
@@ -1303,6 +1318,7 @@ transcribe_status transcribe_one(CohereV2Session * s,
         if (!outs.empty()) {
             pr.text      = m->text.decode(outs[0].generated.data(), outs[0].generated.size());
             pr.truncated = outs[0].truncated;
+            pr.repeating = outs[0].repeating;
         }
         if (st == TRANSCRIBE_OK && rc.want_words()) {
             align_piece(m, rc, enc, !long_form && dump >= DumpLevel::Light, pr);
@@ -1328,7 +1344,9 @@ transcribe_status transcribe_one(CohereV2Session * s,
         return err;
     }
     for (const auto & p : pieces) {
-        if (p.truncated) {
+        if (p.repeating) {
+            s->mark_repetition_stop();
+        } else if (p.truncated) {
             s->was_truncated = true;
             log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
                     "%s: output truncated at the %d-token sequence cap before end-of-text; transcript may be "
@@ -1485,6 +1503,7 @@ transcribe_status run_batch(transcribe_session *          session,
             pr.n_mel_valid = encs[b].n_mel_valid;
             pr.text        = m->text.decode(outs[i].generated.data(), outs[i].generated.size());
             pr.truncated   = outs[i].truncated;
+            pr.repeating   = outs[i].repeating;
             if (st == TRANSCRIBE_OK && rc.want_words()) {
                 align_piece(m, rc, encs[b], false, pr);
             }
@@ -1500,6 +1519,9 @@ transcribe_status run_batch(transcribe_session *          session,
             } else if (st != TRANSCRIBE_OK) {
                 rs.status     = st;
                 rs.has_result = false;
+            } else if (pieces[0].repeating) {
+                rs.status = TRANSCRIBE_ERR_OUTPUT_REPETITION;
+                any_trunc = true;
             } else if (pieces[0].truncated) {
                 rs.status = TRANSCRIBE_ERR_OUTPUT_TRUNCATED;
                 any_trunc = true;
@@ -1540,7 +1562,7 @@ transcribe_status run_batch(transcribe_session *          session,
         s->was_truncated         = false;
         s->stopped_on_repetition = false;
         const auto st = transcribe_one(s, m, pcm[b], static_cast<size_t>(n_samples[b]), rc, /*allow_dumps=*/false);
-        any_trunc     = any_trunc || st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED;
+        any_trunc     = any_trunc || st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED || st == TRANSCRIBE_ERR_OUTPUT_REPETITION;
         if (st == TRANSCRIBE_OK || s->has_result) {
             results[b] = s->capture_result(st);
         } else {
