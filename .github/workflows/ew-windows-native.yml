@@ -18,7 +18,9 @@ env:
 
 jobs:
   windows-x86_64-cpu-vulkan:
-    runs-on: windows-2025
+    # windows-2022, not windows-2025: that image now compiles with a newer MSVC than the maker's
+    # release was built with (14.52 against 14.44), and the two bundles should differ only in source.
+    runs-on: windows-2022
     timeout-minutes: 180
     env:
       TRANSCRIBE_WHEEL_LANE: cpu-vulkan
