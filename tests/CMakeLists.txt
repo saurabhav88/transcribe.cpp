@@ -325,6 +325,22 @@ transcribe_apply_warnings(transcribe_flash_policy_unit)
 
 add_test(NAME transcribe_flash_policy_unit COMMAND transcribe_flash_policy_unit)
 
+# The same rule through a real session on every device of this machine
+add_executable(transcribe_flash_init_unit
+    flash_init_unit.cpp)
+
+target_link_libraries(transcribe_flash_init_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_flash_init_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/ggml/src)
+
+transcribe_apply_warnings(transcribe_flash_init_unit)
+
+add_test(NAME transcribe_flash_init_unit COMMAND transcribe_flash_init_unit)
+set_tests_properties(transcribe_flash_init_unit PROPERTIES
+    SKIP_RETURN_CODE 77)
+
 # -----------------------------------------------------------------------------
 # Phrase boosting automaton (pure host, no model)
 
