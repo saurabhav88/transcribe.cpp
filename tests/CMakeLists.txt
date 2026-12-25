@@ -218,6 +218,13 @@ target_include_directories(transcribe_parakeet_longform_unit PRIVATE ${CMAKE_SOU
 transcribe_apply_warnings(transcribe_parakeet_longform_unit)
 add_test(NAME transcribe_parakeet_longform_unit COMMAND transcribe_parakeet_longform_unit)
 
+# The TDT decoder's limit on words of duration 0 at one frame (no model file).
+add_executable(transcribe_parakeet_tdt_stuck_frame_unit parakeet_tdt_stuck_frame_unit.cpp)
+target_link_libraries(transcribe_parakeet_tdt_stuck_frame_unit PRIVATE transcribe ggml)
+target_include_directories(transcribe_parakeet_tdt_stuck_frame_unit PRIVATE ${CMAKE_SOURCE_DIR}/src)
+transcribe_apply_warnings(transcribe_parakeet_tdt_stuck_frame_unit)
+add_test(NAME transcribe_parakeet_tdt_stuck_frame_unit COMMAND transcribe_parakeet_tdt_stuck_frame_unit)
+
 # -----------------------------------------------------------------------------
 # Variable-length batch mask and causal subsampling unit test
 # -----------------------------------------------------------------------------

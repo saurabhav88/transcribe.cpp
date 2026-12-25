@@ -1212,6 +1212,14 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
         if (global_budget) {
             step += (is_blank && duration == 0) ? 1 : duration;
             --steps_remaining;
+            // Stuck-frame guard, the same limit as the per-frame loop below.
+            // Without it one frame can spend the whole utterance's budget.
+            if (is_blank || duration != 0) {
+                new_symbols = 0;
+            } else if (w.tdt_max_symbols > 0 && ++new_symbols >= w.tdt_max_symbols) {
+                step += 1;
+                new_symbols = 0;
+            }
             continue;
         }
 
