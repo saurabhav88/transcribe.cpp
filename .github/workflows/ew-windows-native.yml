@@ -1,0 +1,77 @@
+# EnviousWispr: the Windows x64 native bundle (processor and Vulkan), built from
+# this fork. It repeats the steps of python-wheels.yml's wheel-windows job on the
+# standard GitHub runner and uploads the archive as a run artifact. It publishes
+# nothing. Started by pushing this branch. Ref: Envious-Labs-LLC/enviouswispr-windows#547.
+name: ew-windows-native
+
+on:
+  push:
+    branches: [ew/547-windows-build]
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_TAG: ew-547-win-v0.6.0.1
+  SOURCE_COMMIT: 1231c415ee799beb3ad66515a206fc18b341dfcd
+  CIBW_PIN: "cibuildwheel>=4,<5"
+
+jobs:
+  windows-x86_64-cpu-vulkan:
+    # windows-2022, not windows-2025: that image now compiles with a newer MSVC than the maker's
+    # release was built with (14.52 against 14.44), and the two bundles should differ only in source.
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      TRANSCRIBE_WHEEL_LANE: cpu-vulkan
+      VULKAN_VERSION: "1.4.350.0"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: The sources are the tag's, and only .github differs
+        shell: bash
+        run: |
+          test "$(git rev-parse "$SOURCE_COMMIT^{commit}")" = "$SOURCE_COMMIT"
+          git merge-base --is-ancestor "$SOURCE_COMMIT" HEAD
+          git diff --exit-code --stat "$SOURCE_COMMIT" HEAD -- . ':(exclude).github'
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+        with:
+          version: "0.12.19"
+      - name: Install Vulkan SDK ${{ env.VULKAN_VERSION }}
+        run: |
+          curl.exe --fail -o "$env:RUNNER_TEMP\vulkan_sdk.exe" -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkan_sdk.exe"
+          Start-Process -Wait -FilePath "$env:RUNNER_TEMP\vulkan_sdk.exe" -ArgumentList '--accept-licenses','--default-answer','--confirm-command','install'
+          if (-not (Test-Path "C:\VulkanSDK\${env:VULKAN_VERSION}\bin\glslc.exe")) { throw 'Vulkan SDK did not install.' }
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\bin"
+      - name: Unit tests of this fork's changes
+        run: |
+          $tests = 'parakeet_tdt_stuck_frame', 'parakeet_language_lock', 'whisper_word_timing', 'whisper_logit_math',
+            'whisper_fallback_pick', 'whisper_bin_suppress', 'flash_policy', 'flash_init', 'run_dispatch', 'mel',
+            'repetition_guard' | ForEach-Object { "transcribe_${_}_unit" }
+          cmake -S . -B build-guard -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRANSCRIBE_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmake --build build-guard --target $tests
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $match = '^(' + ($tests -join '|') + ')$'
+          $listed = (ctest --test-dir build-guard -N -R $match | Select-String 'Total Tests:').Line
+          if ($listed -notmatch "Total Tests: $($tests.Count)$") { throw "expected $($tests.Count) tests, got: $listed" }
+          ctest --test-dir build-guard -R $match --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Remove-Item -Recurse -Force build-guard
+      - name: Build, repair, and test the wheel (cibuildwheel)
+        run: uvx --from "$env:CIBW_PIN" cibuildwheel --output-dir wheelhouse
+      - name: Extract the native bundle
+        run: |
+          python scripts/ci/extract_native_bundle.py --wheel-dir wheelhouse `
+            --tuple windows-x86_64-cpu-vulkan --out bundles
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-windows-x86_64-cpu-vulkan
+          path: bundles/*.tar.gz
+          if-no-files-found: error
