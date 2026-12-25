@@ -2595,6 +2595,7 @@ transcribe_status whisper_run(transcribe_session *          session,
         for (auto & seg : seg_res.segments) {
             cc->segments.push_back(std::move(seg));
         }
+        cc->chunk_traces.back().n_segments = static_cast<int32_t>(cc->segments.size() - first_new_segment);
         if (want_words && !seg_res.ranges.empty()) {
             const int64_t     t_words_start = ggml_time_us();
             const std::string word_language = !cc->detected_language.empty() ? cc->detected_language :

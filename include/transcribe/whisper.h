@@ -181,6 +181,13 @@ struct transcribe_whisper_chunk_trace {
     float    no_speech_prob;
     bool     no_speech_triggered; /* chunk output was discarded */
     int32_t  n_fallbacks;         /* tiers tried before accept (0 = tier 0 accepted) */
+    /* Segments this window added, in order: the first trace's segments come first
+     * in transcribe_segment_*(), then the next trace's. Window time ranges overlap
+     * (a window can start where the last closed segment of the one before ended),
+     * so use this count, not the times, to tell which window a segment came from.
+     * The single segment of a run without segment time marks is counted by no
+     * window. */
+    int32_t  n_segments;
 };
 
 TRANSCRIBE_API void transcribe_whisper_chunk_trace_init(struct transcribe_whisper_chunk_trace * out);

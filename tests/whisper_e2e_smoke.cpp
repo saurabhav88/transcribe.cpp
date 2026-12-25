@@ -297,6 +297,7 @@ int main() {
         CHECK(transcribe_get_whisper_chunk_count(ctx) >= 2);
         /* Every chunk trace's temperature is on the fallback tuple. */
         const int n_chunks = transcribe_get_whisper_chunk_count(ctx);
+        int       in_chunks = 0;
         for (int i = 0; i < n_chunks; ++i) {
             transcribe_whisper_chunk_trace tr;
             transcribe_whisper_chunk_trace_init(&tr);
@@ -305,7 +306,11 @@ int main() {
             CHECK(tr.temperature_used <= 1.0f + 1e-3f);
             CHECK(tr.n_fallbacks >= 0);
             CHECK(tr.n_fallbacks <= 5); /* 6-tier tuple => 0..5 */
+            CHECK(tr.n_segments >= 0);
+            in_chunks += tr.n_segments;
         }
+        /* Every segment belongs to exactly one window. */
+        CHECK_EQ_INT(in_chunks, transcribe_n_segments(ctx));
     }
 
     // The default-threshold silence-detection test is deferred: all-zero PCM is a
