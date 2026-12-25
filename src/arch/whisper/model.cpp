@@ -10,6 +10,7 @@
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "gguf.h"
+#include "logit_math.h"
 #include "transcribe-arch.h"
 #include "transcribe-backend.h"
 #include "transcribe-batch-util.h"
@@ -831,36 +832,20 @@ int sample_from_logits(const std::vector<float> & logits,
 // (shouldn't happen) the function returns id 0 with logprob -inf,
 // matching the existing fallback.
 int sample_argmax_and_logprob(const std::vector<float> & logits, float * out_logprob) {
-    const int n       = static_cast<int>(logits.size());
-    int       best_id = 0;
-    float     best_l  = logits[0];
-    float     max_l   = std::isfinite(best_l) ? best_l : -INFINITY;
-    for (int i = 1; i < n; ++i) {
-        const float l = logits[i];
-        if (l > best_l) {
-            best_l  = l;
-            best_id = i;
-        }
-        if (std::isfinite(l) && l > max_l) {
-            max_l = l;
-        }
-    }
+    const int     n       = static_cast<int>(logits.size());
+    const float * v       = logits.data();
+    const float   best_l  = logits_max(v, n);
+    const int     best_id = logits_index_of(v, n, best_l);
 
     if (out_logprob != nullptr) {
-        if (!std::isfinite(max_l)) {
+        if (!std::isfinite(best_l)) {
             *out_logprob = -INFINITY;
         } else {
-            double sum_exp = 0.0;
-            for (int i = 0; i < n; ++i) {
-                const float l = logits[i];
-                if (std::isfinite(l)) {
-                    sum_exp += std::exp(static_cast<double>(l - max_l));
-                }
-            }
+            const double sum_exp = logits_sum_exp(v, n, best_l);
             if (sum_exp <= 0.0) {
                 *out_logprob = -INFINITY;
             } else {
-                const float log_Z = max_l + static_cast<float>(std::log(sum_exp));
+                const float log_Z = best_l + static_cast<float>(std::log(sum_exp));
                 *out_logprob      = best_l - log_Z;
             }
         }
@@ -1083,28 +1068,17 @@ void apply_whisper_timestamp_rules(std::vector<float> &         logits,
         }
     }
 
-    float max_ts = -INFINITY;
-    for (int i = timestamp_begin; i < static_cast<int>(vocab_size); ++i) {
-        max_ts = std::max(max_ts, logits[static_cast<size_t>(i)]);
-    }
-    float ts_logsumexp = -INFINITY;
+    const float * ts_logits    = logits.data() + timestamp_begin;
+    const int     n_ts         = static_cast<int>(vocab_size) - timestamp_begin;
+    const float   max_ts       = logits_max(ts_logits, n_ts);
+    float         ts_logsumexp = -INFINITY;
     if (std::isfinite(max_ts)) {
-        double sum = 0.0;
-        for (int i = timestamp_begin; i < static_cast<int>(vocab_size); ++i) {
-            const float v = logits[static_cast<size_t>(i)];
-            if (std::isfinite(v)) {
-                sum += std::exp(static_cast<double>(v - max_ts));
-            }
-        }
+        const double sum = logits_sum_exp(ts_logits, n_ts, max_ts);
         if (sum > 0.0) {
             ts_logsumexp = max_ts + static_cast<float>(std::log(sum));
         }
     }
-    float max_text = -INFINITY;
-    for (int i = 0; i < timestamp_begin; ++i) {
-        max_text = std::max(max_text, logits[static_cast<size_t>(i)]);
-    }
-    if (ts_logsumexp > max_text) {
+    if (ts_logsumexp > logits_max(logits.data(), timestamp_begin)) {
         for (int i = 0; i < timestamp_begin; ++i) {
             logits[static_cast<size_t>(i)] = -INFINITY;
         }

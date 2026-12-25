@@ -332,6 +332,12 @@ transcribe_apply_warnings(transcribe_flash_policy_unit)
 
 add_test(NAME transcribe_flash_policy_unit COMMAND transcribe_flash_policy_unit)
 
+# The per-token vocabulary passes (no model file).
+add_executable(transcribe_whisper_logit_math_unit whisper_logit_math_unit.cpp)
+target_include_directories(transcribe_whisper_logit_math_unit PRIVATE ${CMAKE_SOURCE_DIR}/src)
+transcribe_apply_warnings(transcribe_whisper_logit_math_unit)
+add_test(NAME transcribe_whisper_logit_math_unit COMMAND transcribe_whisper_logit_math_unit)
+
 # The same rule through a real session on every device of this machine
 add_executable(transcribe_flash_init_unit
     flash_init_unit.cpp)
