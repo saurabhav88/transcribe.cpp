@@ -1467,8 +1467,14 @@ transcribe_status whisper_run(transcribe_session *          session,
     // the prefix's speech is still playing, which derails the continuation.
     // An explicit SEGMENT request with a prefix is rejected in run_validate.
     const bool has_prefix              = params != nullptr && transcribe::prompting::has_text(params->prefix);
+    // Word times come from the alignment pass, not from time marks. A recording
+    // that fits one window is therefore decoded without marks: with them the
+    // model may close one mark and stop, and the rest of the window is skipped.
+    // Longer audio needs the marks to know where the next window starts.
+    const bool words_without_marks     = want_words && n_samples <= n_samples_per_chunk;
     const bool want_segment_timestamps = (requested_timestamps == TRANSCRIBE_TIMESTAMPS_AUTO && !has_prefix) ||
-                                         requested_timestamps == TRANSCRIBE_TIMESTAMPS_SEGMENT || want_words;
+                                         requested_timestamps == TRANSCRIBE_TIMESTAMPS_SEGMENT ||
+                                         (want_words && !words_without_marks);
 
     // Multilingual variants emit <|lang|> + <|task|> in the decoder prefix;
     // .en variants have just <|sot|> and no translate/transcribe/language
@@ -1577,7 +1583,8 @@ transcribe_status whisper_run(transcribe_session *          session,
             text = text.substr(start, end - start);
         }
 
-        if (!want_segment_timestamps) {
+        // A word request never reports an empty segment, with marks or without.
+        if (!want_segment_timestamps && cc->segments.empty() && !(want_words && text.empty())) {
             transcribe_session::SegmentEntry seg{};
             seg.text = text;
             cc->segments.push_back(std::move(seg));
@@ -2592,6 +2599,21 @@ transcribe_status whisper_run(transcribe_session *          session,
         WhisperSegmentResult seg_res = whisper_retrieve_segment(generated_ids, cm->tok, time_offset_ms, seek_num_frames,
                                                                 want_segment_timestamps, timestamp_begin, vocab_size);
         const size_t         first_new_segment = cc->segments.size();
+        if (words_without_marks && !generated_text_ids.empty()) {
+            // Without marks the window is one segment, over its real audio.
+            const std::vector<int>           ids(generated_text_ids.begin(), generated_text_ids.end());
+            transcribe_session::SegmentEntry seg{};
+            seg.t0_ms = time_offset_ms;
+            seg.t1_ms = time_offset_ms +
+                        static_cast<int64_t>(std::max(0, std::min(seek_num_frames, total_real_mel_frames - seek))) * 10;
+            seg.text  = cm->tok.decode(ids.data(), static_cast<int>(ids.size()));
+            seg.text.erase(0, seg.text.find_first_not_of(" \t\n\r"));
+            seg.text.erase(seg.text.find_last_not_of(" \t\n\r") + 1);
+            if (!seg.text.empty()) {
+                seg_res.segments = { std::move(seg) };
+                seg_res.ranges   = { { 0, static_cast<int>(generated_ids.size()) } };
+            }
+        }
         for (auto & seg : seg_res.segments) {
             cc->segments.push_back(std::move(seg));
         }
