@@ -54,7 +54,10 @@ bool within(const std::string & needle, const char * haystack) {
     return std::string(haystack).find(needle) != std::string::npos;
 }
 
+constexpr const char * kAsciiPunctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+
 void append_word(TimedWord & into, const TimedWord & from) {
+    into.text += from.text;
     into.tokens.insert(into.tokens.end(), from.tokens.begin(), from.tokens.end());
 }
 
@@ -85,15 +88,13 @@ std::vector<TimedWord> split_into_words(const transcribe::Tokenizer & tok,
         return pieces;
     }
 
-    static const char * const kAsciiPunctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
-    std::vector<TimedWord>    words;
+    std::vector<TimedWord> words;
     for (auto & piece : pieces) {
         const bool with_space  = !piece.text.empty() && piece.text[0] == ' ';
         const bool punctuation = within(strip_spaces(piece.text), kAsciiPunctuation);
         if (with_space || punctuation || words.empty()) {
             words.push_back(std::move(piece));
         } else {
-            words.back().text += piece.text;
             append_word(words.back(), piece);
         }
     }
@@ -124,7 +125,6 @@ void merge_punctuation(std::vector<TimedWord> & words) {
             TimedWord & previous  = words[i];
             TimedWord & following = words[k];
             if ((previous.text.empty() || previous.text.back() != ' ') && within(following.text, kAppended)) {
-                previous.text += following.text;
                 append_word(previous, following);
                 following.text.clear();
                 following.tokens.clear();
@@ -282,25 +282,29 @@ std::vector<int> dtw_token_frames(const std::vector<std::vector<float>> & qk,
     return start;
 }
 
-double dtw_word_times(std::vector<TimedWord> & words, const std::vector<int> & token_frames) {
-    size_t n_tokens = 0;
-    for (const auto & w : words) {
-        n_tokens += w.tokens.size();
+double dtw_word_times(std::vector<std::vector<TimedWord>> & segments, const std::vector<int> & token_frames) {
+    std::vector<TimedWord *> words;  // all segments, in order
+    size_t                   n_tokens = 0;
+    for (auto & segment : segments) {
+        for (auto & w : segment) {
+            words.push_back(&w);
+            n_tokens += w.tokens.size();
+        }
     }
     if (words.empty() || token_frames.size() < n_tokens + 1) {
         return 0.0;
     }
     size_t at = 0;
-    for (auto & w : words) {
-        w.t0 = token_frames[at] * kSecondsPerFrame;
-        at += w.tokens.size();
-        w.t1 = token_frames[at] * kSecondsPerFrame;
+    for (TimedWord * w : words) {
+        w->t0 = token_frames[at] * kSecondsPerFrame;
+        at += w->tokens.size();
+        w->t1 = token_frames[at] * kSecondsPerFrame;
     }
 
     std::vector<double> durations;
-    for (const auto & w : words) {
-        if (w.t1 - w.t0 != 0.0) {
-            durations.push_back(w.t1 - w.t0);
+    for (const TimedWord * w : words) {
+        if (w->t1 - w->t0 != 0.0) {
+            durations.push_back(w->t1 - w->t0);
         }
     }
     double median = 0.0;
@@ -315,18 +319,37 @@ double dtw_word_times(std::vector<TimedWord> & words, const std::vector<int> & t
     if (!durations.empty()) {
         static const char * const kSentenceEnd = ".。!！?？";
         for (size_t i = 1; i < words.size(); ++i) {
-            if (words[i].t1 - words[i].t0 > max_duration) {
-                if (within(words[i].text, kSentenceEnd)) {
-                    words[i].t1 = words[i].t0 + max_duration;
-                } else if (within(words[i - 1].text, kSentenceEnd)) {
-                    words[i].t0 = words[i].t1 - max_duration;
+            if (words[i]->t1 - words[i]->t0 > max_duration) {
+                if (within(words[i]->text, kSentenceEnd)) {
+                    words[i]->t1 = words[i]->t0 + max_duration;
+                } else if (within(words[i - 1]->text, kSentenceEnd)) {
+                    words[i]->t0 = words[i]->t1 - max_duration;
                 }
             }
         }
     }
 
-    merge_punctuation(words);
+    // Per segment, so that a word never takes text from its neighbour segment.
+    for (auto & segment : segments) {
+        merge_punctuation(segment);
+    }
     return median;
+}
+
+void join_marks(std::vector<TimedWord> & words) {
+    size_t last = 0;
+    for (size_t k = 1; k < words.size(); ++k) {
+        const std::string & text = words[k].text;
+        if (text.size() > 1 && within(text.substr(0, 1), kAsciiPunctuation)) {
+            words[last].t1 = words[k].t1;
+            append_word(words[last], words[k]);
+        } else if (++last != k) {
+            words[last] = std::move(words[k]);
+        }
+    }
+    if (!words.empty()) {
+        words.resize(last + 1);
+    }
 }
 
 void dtw_segment_fixups(std::vector<TimedWord> & words,

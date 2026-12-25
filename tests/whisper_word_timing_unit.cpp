@@ -81,9 +81,12 @@ void alignment_follows_the_attention() {
 }
 
 void word_times_come_from_token_starts() {
-    std::vector<TimedWord> words = { word(" one", 1), word(" two", 2), word(".", 1) };
+    std::vector<std::vector<TimedWord>> segments = {
+        { word(" one", 1), word(" two", 2), word(".", 1) }
+    };
     // Start frames (20 ms) of the four tokens plus eot.
-    transcribe::whisper::dtw_word_times(words, { 0, 10, 15, 20, 21 });
+    transcribe::whisper::dtw_word_times(segments, { 0, 10, 15, 20, 21 });
+    const std::vector<TimedWord> & words = segments[0];
     CHECK(words.size() == 2);
     if (words.size() == 2) {
         CHECK(words[0].text == " one");
@@ -94,6 +97,48 @@ void word_times_come_from_token_starts() {
         CHECK(near(words[1].t0, 0.2));
         CHECK(near(words[1].t1, 0.4));
     }
+}
+
+void no_text_crosses_a_segment() {
+    // The second segment starts without a space and with a mark: neither may
+    // move to the first segment.
+    std::vector<std::vector<TimedWord>> segments = {
+        { word(" Take", 1), word(" one", 1) },
+        { word("Take", 1), word(" two", 1) },
+        { word(".", 1) }
+    };
+    transcribe::whisper::dtw_word_times(segments, { 0, 10, 20, 30, 40, 50 });
+    CHECK(segments[0].size() == 2 && segments[0][1].text == " one");
+    CHECK(segments[1].size() == 2 && segments[1][0].text == "Take");
+    CHECK(segments[1].size() == 2 && near(segments[1][0].t0, 0.4));
+    CHECK(segments[2].size() == 1 && segments[2][0].text == ".");
+}
+
+std::vector<TimedWord> timed(const std::vector<std::string> & texts) {
+    std::vector<TimedWord> words;
+    for (const auto & t : texts) {
+        const double at = static_cast<double>(words.size());
+        words.push_back(word(t, 1, at, at + 0.5));
+    }
+    transcribe::whisper::join_marks(words);
+    return words;
+}
+
+void marks_inside_a_word_join_it_again() {
+    const std::vector<TimedWord> joined = timed({ " d", "'eau", " T", "-rex.", " Puis" });
+    CHECK(joined.size() == 3);
+    if (joined.size() == 3) {
+        CHECK(joined[0].text == " d'eau" && near(joined[0].t0, 0.0) && near(joined[0].t1, 1.5));
+        CHECK(joined[1].text == " T-rex." && near(joined[1].t0, 2.0) && near(joined[1].t1, 3.5));
+        CHECK(joined[2].text == " Puis" && near(joined[2].t0, 4.0));
+        CHECK(joined[0].tokens.size() == 2);
+    }
+    CHECK(timed({ " 30", ".000" }).size() == 1);
+    // Not joined: a mark after a space, a lone mark, and the first word.
+    CHECK(timed({ " say", " \"no" }).size() == 2);
+    CHECK(timed({ " well", "-", " then" }).size() == 3);
+    CHECK(timed({ "'em", " all" }).size() == 2);
+    CHECK(timed({}).empty());
 }
 
 void a_long_first_word_after_a_pause_is_shortened() {
@@ -156,6 +201,8 @@ void calibration_moves_later_and_cuts_silence() {
 int main() {
     alignment_follows_the_attention();
     word_times_come_from_token_starts();
+    no_text_crosses_a_segment();
+    marks_inside_a_word_join_it_again();
     a_long_first_word_after_a_pause_is_shortened();
     calibration_moves_later_and_cuts_silence();
     return g_failures == 0 ? 0 : 1;

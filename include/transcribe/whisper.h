@@ -263,8 +263,9 @@ TRANSCRIBE_API transcribe_status transcribe_whisper_set_progress_callback(struct
  * The code itself is transcribe_detected_language().
  * Returns:
  *   TRANSCRIBE_ERR_INVALID_ARG  NULL pointers or a non-Whisper session.
- *   TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE  no result, or the last run was given
- *                               a language (or the model has none to pick).
+ *   TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE  no result, the last run was given a
+ *                               language (or the model has none to pick), or
+ *                               it was a batch of more than one recording.
  *   TRANSCRIBE_OK               *out_logprob <= 0.
  */
 TRANSCRIBE_API transcribe_status

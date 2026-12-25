@@ -26,9 +26,8 @@ struct TimedWord {
     double               t1 = 0.0;
 };
 
-// Splits text tokens into words: on spaces, or per code point for languages
-// written without them. Punctuation is merged into its neighbour and does not
-// move that neighbour's times.
+// Splits the text tokens of one segment into words: on spaces, or per code point
+// for languages written without them. A word never crosses a segment.
 std::vector<TimedWord> split_into_words(const transcribe::Tokenizer & tok,
                                         const std::vector<int32_t> &  ids,
                                         const std::string &           language);
@@ -55,11 +54,17 @@ std::vector<int> dtw_token_frames(const std::vector<std::vector<float>> & qk,
                                   int                                     sot_len,
                                   float                                   qk_scale);
 
-// Gives `words` (split, not yet merged) their times from the token start
-// frames, applies the reference's long-word limits and merges punctuation.
-// Times are relative to the window. Returns the median word duration, capped
-// as the reference caps it.
-double dtw_word_times(std::vector<TimedWord> & words, const std::vector<int> & token_frames);
+// Gives the words of all segments (split, not yet merged) their times from the
+// token start frames, applies the reference's long-word limits and merges
+// punctuation within each segment. Times are relative to the window. Returns
+// the median word duration, capped as the reference caps it.
+double dtw_word_times(std::vector<std::vector<TimedWord>> & segments, const std::vector<int> & token_frames);
+
+// The reference splits a word at a mark that has no space around it ("d" +
+// "'eau", "30" + ".000"). This puts such words back together, first start to
+// last end. Run it on one segment's words after every time correction, so the
+// corrections see the words the reference would.
+void join_marks(std::vector<TimedWord> & words);
 
 struct SegmentBounds {
     double t0 = 0.0;

@@ -178,7 +178,10 @@ extern "C" transcribe_status transcribe_whisper_get_detected_language_logprob(co
     if (wc == nullptr) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
-    if (!wc->has_result || !wc->ew_language_detection_ran || !wc->ew_detected_language_logprob_valid) {
+    // A batch of several recordings leaves only the last one's score on the
+    // session while the visible result is the first one's: report none.
+    if (!wc->has_result || wc->batch_results.size() > 1 || !wc->ew_language_detection_ran ||
+        !wc->ew_detected_language_logprob_valid) {
         return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
     }
     *out_logprob = wc->ew_detected_language_logprob;

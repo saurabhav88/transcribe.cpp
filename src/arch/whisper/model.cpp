@@ -1288,6 +1288,40 @@ std::string whisper_decode_raw(const transcribe::Tokenizer & tok,
     return out;
 }
 
+// Inputs of a pass over a whole prompt (n_past = 0): the ids, positions from 0,
+// the causal mask (padded key slots masked) and the cross-attention mask over
+// the padded encoder frames.
+void upload_prompt_inputs(const DecoderBuild & db, const std::vector<int32_t> & ids, int T_enc) {
+    const int n = static_cast<int>(ids.size());
+    ggml_backend_tensor_set(db.token_ids_in, ids.data(), 0, ids.size() * sizeof(int32_t));
+    std::vector<int32_t> pos_ids(ids.size());
+    for (int i = 0; i < n; ++i) {
+        pos_ids[static_cast<size_t>(i)] = i;
+    }
+    ggml_backend_tensor_set(ggml_graph_get_tensor(db.graph, "dec.pos_ids"), pos_ids.data(), 0,
+                            pos_ids.size() * sizeof(int32_t));
+    if (db.causal_mask_in != nullptr) {
+        const int          n_kv = static_cast<int>(db.causal_mask_in->ne[0]);  // may exceed n
+        std::vector<float> mask(static_cast<size_t>(n_kv) * ids.size());
+        for (int q = 0; q < n; ++q) {
+            for (int k = 0; k < n_kv; ++k) {
+                mask[static_cast<size_t>(q) * n_kv + k] = (k < n && k <= q) ? 0.0f : -1e9f;
+            }
+        }
+        ggml_backend_tensor_set(db.causal_mask_in, mask.data(), 0, mask.size() * sizeof(float));
+    }
+    if (db.cross_mask_in != nullptr) {
+        const int          n_kv = static_cast<int>(db.cross_mask_in->ne[0]);
+        std::vector<float> mask(static_cast<size_t>(n_kv) * ids.size());
+        for (int q = 0; q < n; ++q) {
+            for (int k = 0; k < n_kv; ++k) {
+                mask[static_cast<size_t>(q) * n_kv + k] = (k < T_enc) ? 0.0f : -1e9f;
+            }
+        }
+        ggml_backend_tensor_set(db.cross_mask_in, mask.data(), 0, mask.size() * sizeof(float));
+    }
+}
+
 }  // namespace
 
 transcribe_status whisper_run(transcribe_session *          session,
@@ -2146,43 +2180,7 @@ transcribe_status whisper_run(transcribe_session *          session,
                     return TRANSCRIBE_ERR_OOM;
                 }
 
-                ggml_backend_tensor_set(db.token_ids_in, prompt_ids.data(), 0, prompt_ids.size() * sizeof(int32_t));
-                std::vector<int32_t> pos_ids(seq_len);
-                for (int i = 0; i < seq_len; ++i) {
-                    pos_ids[i] = i;
-                }
-                ggml_tensor * pos_in = ggml_graph_get_tensor(db.graph, "dec.pos_ids");
-                ggml_backend_tensor_set(pos_in, pos_ids.data(), 0, pos_ids.size() * sizeof(int32_t));
-
-                if (db.causal_mask_in != nullptr) {
-                    // Mask shape: [n_kv, n_tokens] = [n_kv, seq_len].
-                    // db.causal_mask_in carries the runtime n_kv (may
-                    // be padded beyond seq_len for FA alignment).
-                    const int          n_kv_mask = static_cast<int>(db.causal_mask_in->ne[0]);
-                    std::vector<float> mask(static_cast<size_t>(n_kv_mask) * seq_len);
-                    for (int q = 0; q < seq_len; ++q) {
-                        for (int k = 0; k < n_kv_mask; ++k) {
-                            // Causal in [0, seq_len), -inf for padded
-                            // slots in [seq_len, n_kv_mask).
-                            mask[static_cast<size_t>(q) * n_kv_mask + k] = (k < seq_len && k <= q) ? 0.0f : -1e9f;
-                        }
-                    }
-                    ggml_backend_tensor_set(db.causal_mask_in, mask.data(), 0, mask.size() * sizeof(float));
-                }
-
-                if (db.cross_mask_in != nullptr) {
-                    // Cross mask shape [T_enc_pad, n_tokens]. Zero
-                    // for k in [0, T_enc), -inf for trailing padded
-                    // slots — same for every query row.
-                    const int          n_kv_cross = static_cast<int>(db.cross_mask_in->ne[0]);
-                    std::vector<float> mask(static_cast<size_t>(n_kv_cross) * seq_len);
-                    for (int q = 0; q < seq_len; ++q) {
-                        for (int k = 0; k < n_kv_cross; ++k) {
-                            mask[static_cast<size_t>(q) * n_kv_cross + k] = (k < T_enc_local) ? 0.0f : -1e9f;
-                        }
-                    }
-                    ggml_backend_tensor_set(db.cross_mask_in, mask.data(), 0, mask.size() * sizeof(float));
-                }
+                upload_prompt_inputs(db, prompt_ids, T_enc_local);
                 cc->perf.prompt_alloc.add(ggml_time_us() - t_prompt_alloc_start);
 
                 const int64_t t_prompt_compute_start = ggml_time_us();
@@ -2624,6 +2622,7 @@ transcribe_status whisper_run(transcribe_session *          session,
             std::vector<int32_t>                all_ids;
             for (size_t k = 0; k < n_new; ++k) {
                 all_ids.insert(all_ids.end(), seg_ids[k].begin(), seg_ids[k].end());
+                seg_words[k] = split_into_words(cm->tok, seg_ids[k], word_language);
             }
             std::vector<int32_t> tokens;
             tokens.push_back(cm->hparams.decoder_start_token_id);
@@ -2643,40 +2642,17 @@ transcribe_status whisper_run(transcribe_session *          session,
                     return TRANSCRIBE_ERR_OOM;
                 }
                 const int    kv_pad = kv_pad_self_attn(cm->plan.primary_kind, cc->decoder_use_flash);
-                DecoderBuild db = build_alignment_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache,
-                                                        n_tokens, T_enc_local, kv_pad, cc->decoder_use_flash, heads);
-                if (db.graph == nullptr) {
+                DecoderBuild db     = build_decoder_graph_kv(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache,
+                                                             n_tokens, /*n_past=*/0, T_enc_local, kv_pad,
+                                                             /*skip_log_softmax=*/true, cc->decoder_use_flash, &heads);
+                if (db.graph == nullptr || db.alignment_qk.size() != heads.size()) {
                     return TRANSCRIBE_ERR_GGUF;
                 }
                 ggml_backend_sched_reset(cc->sched);
                 if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, db.graph, "whisper")) {
                     return TRANSCRIBE_ERR_OOM;
                 }
-                ggml_backend_tensor_set(db.token_ids_in, tokens.data(), 0, tokens.size() * sizeof(int32_t));
-                std::vector<int32_t> pos_ids(tokens.size());
-                for (int i = 0; i < n_tokens; ++i) {
-                    pos_ids[static_cast<size_t>(i)] = i;
-                }
-                ggml_backend_tensor_set(ggml_graph_get_tensor(db.graph, "dec.pos_ids"), pos_ids.data(), 0,
-                                        pos_ids.size() * sizeof(int32_t));
-                const int          n_kv = static_cast<int>(db.causal_mask_in->ne[0]);
-                std::vector<float> mask(static_cast<size_t>(n_kv) * tokens.size());
-                for (int q = 0; q < n_tokens; ++q) {
-                    for (int k = 0; k < n_kv; ++k) {
-                        mask[static_cast<size_t>(q) * n_kv + k] = (k <= q) ? 0.0f : -1e9f;
-                    }
-                }
-                ggml_backend_tensor_set(db.causal_mask_in, mask.data(), 0, mask.size() * sizeof(float));
-                if (db.cross_mask_in != nullptr) {
-                    const int          n_kv_cross = static_cast<int>(db.cross_mask_in->ne[0]);
-                    std::vector<float> cross(static_cast<size_t>(n_kv_cross) * tokens.size());
-                    for (int q = 0; q < n_tokens; ++q) {
-                        for (int k = 0; k < n_kv_cross; ++k) {
-                            cross[static_cast<size_t>(q) * n_kv_cross + k] = (k < T_enc_local) ? 0.0f : -1e9f;
-                        }
-                    }
-                    ggml_backend_tensor_set(db.cross_mask_in, cross.data(), 0, cross.size() * sizeof(float));
-                }
+                upload_prompt_inputs(db, tokens, T_enc_local);
                 if (ggml_backend_sched_graph_compute(cc->sched, db.graph) != GGML_STATUS_SUCCESS) {
                     return TRANSCRIBE_ERR_BACKEND;
                 }
@@ -2696,20 +2672,12 @@ transcribe_status whisper_run(transcribe_session *          session,
                 const std::vector<int> starts = dtw_token_frames(
                     qk, n_tokens, stride, std::min({ real_frames, stride, T_enc_local }), sot_len, qk_scale);
 
-                std::vector<TimedWord> words  = split_into_words(cm->tok, all_ids, word_language);
-                const double           median = dtw_word_times(words, starts);
-                const double           offset = static_cast<double>(time_offset_ms) / 1000.0;
-                for (auto & w : words) {
-                    w.t0 += offset;
-                    w.t1 += offset;
-                }
-                // Hand the words back to their segments by token count.
-                size_t at = 0;
+                const double median = dtw_word_times(seg_words, starts);
+                const double offset = static_cast<double>(time_offset_ms) / 1000.0;
                 for (size_t k = 0; k < n_new; ++k) {
-                    size_t taken = 0;
-                    while (at < words.size() && taken < seg_ids[k].size()) {
-                        taken += words[at].tokens.size();
-                        seg_words[k].push_back(std::move(words[at++]));
+                    for (auto & w : seg_words[k]) {
+                        w.t0 += offset;
+                        w.t1 += offset;
                     }
                     const transcribe_session::SegmentEntry & seg = cc->segments[first_new_segment + k];
                     dtw_segment_fixups(seg_words[k],
@@ -2717,22 +2685,28 @@ transcribe_status whisper_run(transcribe_session *          session,
                                                       static_cast<double>(seg.t1_ms) / 1000.0 },
                                        median, last_speech_end);
                 }
+            } else {
+                for (auto & words : seg_words) {
+                    words.clear();  // no alignment for this window: no word rows
+                }
             }
 
             for (size_t k = 0; k < n_new; ++k) {
                 transcribe_session::SegmentEntry & seg = cc->segments[first_new_segment + k];
                 seg.first_word                         = static_cast<int>(cc->words.size());
+                for (auto & w : seg_words[k]) {
+                    dtw_calibrate(w, voice, audio_s);
+                }
+                join_marks(seg_words[k]);
                 for (const auto & w : seg_words[k]) {
                     const size_t a = w.text.find_first_not_of(' ');
                     if (a == std::string::npos) {
                         continue;
                     }
-                    TimedWord timed = w;
-                    dtw_calibrate(timed, voice, audio_s);
                     transcribe_session::WordEntry we{};
                     we.text      = w.text.substr(a, w.text.find_last_not_of(' ') - a + 1);
-                    we.t0_ms     = static_cast<int64_t>(std::llround(std::max(0.0, timed.t0) * 1000.0));
-                    we.t1_ms     = std::max(we.t0_ms, static_cast<int64_t>(std::llround(timed.t1 * 1000.0)));
+                    we.t0_ms     = static_cast<int64_t>(std::llround(std::max(0.0, w.t0) * 1000.0));
+                    we.t1_ms     = std::max(we.t0_ms, static_cast<int64_t>(std::llround(w.t1 * 1000.0)));
                     we.seg_index = static_cast<int>(first_new_segment + k);
                     cc->words.push_back(std::move(we));
                 }
