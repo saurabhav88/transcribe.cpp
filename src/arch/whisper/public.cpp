@@ -116,6 +116,14 @@ extern "C" transcribe_status transcribe_get_whisper_chunk_trace(const struct tra
     return TRANSCRIBE_OK;
 }
 
+extern "C" int transcribe_get_whisper_chunk_segment_count(const struct transcribe_session * session, int i) {
+    const auto * wc = maybe_whisper_context(session);
+    if (wc == nullptr || i < 0 || static_cast<size_t>(i) >= wc->chunk_segment_counts.size()) {
+        return 0;
+    }
+    return wc->chunk_segment_counts[static_cast<size_t>(i)];
+}
+
 // EnviousWispr #3735 additions.
 extern "C" transcribe_status transcribe_whisper_detect_language(struct transcribe_session * session,
                                                                 const float *               pcm,

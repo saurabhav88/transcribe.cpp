@@ -19,7 +19,12 @@ bool default_on(bool is_gpu, const char * device_description) {
     for (char & c : name) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
-    return name.find("intel") == std::string::npos;
+    for (const char * off : { "intel", "amd", "radeon" }) {
+        if (name.find(off) != std::string::npos) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void apply_env_overrides(bool & encoder_use_flash, bool & decoder_use_flash) {

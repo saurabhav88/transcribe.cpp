@@ -13,7 +13,8 @@
 namespace transcribe::flash {
 
 // Whether flash attention is on by default for the device that was actually
-// opened. Off for Intel graphics, on for other graphics and for the processor.
+// opened. Off for Intel graphics, and for AMD graphics until it has been run on
+// one; on for other graphics and for the processor.
 // `is_gpu` is false for the processor backend; `device_description` is ggml's
 // description of the device (the card's own name), and may be null.
 bool default_on(bool is_gpu, const char * device_description);

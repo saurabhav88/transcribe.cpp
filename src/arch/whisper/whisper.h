@@ -328,6 +328,7 @@ struct WhisperSession final : public transcribe_session {
     // transcribe_get_whisper_chunk_count / _get_whisper_chunk_trace. Cleared
     // at the top of each run alongside cc->clear_result().
     std::vector<transcribe_whisper_chunk_trace> chunk_traces;
+    std::vector<int32_t>                        chunk_segment_counts;  // one per trace
 
     // Per-stage timing counters; summary printed when TRANSCRIBE_PERF_DEBUG is set.
     WhisperPerf perf;

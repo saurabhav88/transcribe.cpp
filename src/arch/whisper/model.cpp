@@ -561,7 +561,7 @@ transcribe_status whisper_init_context(transcribe_model *                model,
     cc->n_threads = params->n_threads;
     cc->kv_type   = params->kv_type;
 
-    // Flash on unless the opened device is Intel graphics. Env overrides below.
+    // Flash by the opened device (transcribe-flash-policy.h). Env overrides below.
     ggml_backend_dev_t dev = ggml_backend_get_device(static_cast<WhisperModel *>(model)->plan.primary);
     const bool         is_gpu = dev != nullptr && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU;
     const bool         flash  = transcribe::flash::default_on(
@@ -1370,8 +1370,9 @@ transcribe_status whisper_run(transcribe_session *          session,
         }
 
         std::vector<float> pcm_work;
-        const float *      pcm_in   = pcm;
-        size_t             pcm_in_n = static_cast<size_t>(n_samples);
+        const float *      pcm_in     = pcm;
+        size_t             pcm_in_n   = static_cast<size_t>(n_samples);
+        int                out_frames = 0;  // the frontend's own count
         if (is_short_form) {
             // Only the audio plus enough zeros that the last frame is pure
             // silence; the rest of the window repeats that frame below, which
@@ -1385,11 +1386,20 @@ transcribe_status whisper_run(transcribe_session *          session,
             std::memcpy(pcm_work.data(), pcm, static_cast<size_t>(n_copy) * sizeof(float));
             pcm_in   = pcm_work.data();
             pcm_in_n = pcm_work.size();
+        } else {
+            // Zeros after the audio, as whisper.cpp appends them: the frames at
+            // the very end then see silence, not a mirror of the last samples.
+            out_frames = n_samples / cm->mel->config().hop_length;
+            pcm_work.assign(pcm_in_n + static_cast<size_t>(cm->mel->config().n_fft), 0.0f);
+            std::memcpy(pcm_work.data(), pcm, pcm_in_n * sizeof(float));
+            pcm_in   = pcm_work.data();
+            pcm_in_n = pcm_work.size();
         }
 
         int                mel_n_mels = 0, mel_n_frames = 0;
         std::vector<float> mel_mn;  // [n_mels, n_frames] (MelFrontend layout)
-        if (const transcribe_status mst = cm->mel->compute(pcm_in, pcm_in_n, mel_mn, mel_n_mels, mel_n_frames);
+        if (const transcribe_status mst = cm->mel->compute(pcm_in, pcm_in_n, mel_mn, mel_n_mels, mel_n_frames,
+                                                            /*n_threads=*/0, out_frames);
             mst != TRANSCRIBE_OK) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "whisper run: MelFrontend::compute failed (%d)", static_cast<int>(mst));
             return mst;
@@ -1541,6 +1551,7 @@ transcribe_status whisper_run(transcribe_session *          session,
     // ----- Chunk loop -----
     cc->clear_result();
     cc->chunk_traces.clear();
+    cc->chunk_segment_counts.clear();
     cc->ew_language_detection_ran          = false;
     std::vector<int32_t> all_text_ids;
     all_text_ids.reserve(256);
@@ -2573,6 +2584,7 @@ transcribe_status whisper_run(transcribe_session *          session,
             trace.no_speech_triggered = no_speech_fired_this_chunk;
             trace.n_fallbacks         = accepted_n_fallbacks;
             cc->chunk_traces.push_back(trace);
+            cc->chunk_segment_counts.push_back(0);
         }
 
         // condition_on_prev_tokens gate for the NEXT chunk: HF disables it when
@@ -2597,7 +2609,7 @@ transcribe_status whisper_run(transcribe_session *          session,
         for (auto & seg : seg_res.segments) {
             cc->segments.push_back(std::move(seg));
         }
-        cc->chunk_traces.back().n_segments = static_cast<int32_t>(cc->segments.size() - first_new_segment);
+        cc->chunk_segment_counts.back() = static_cast<int32_t>(cc->segments.size() - first_new_segment);
         if (want_words && !seg_res.ranges.empty()) {
             const int64_t     t_words_start = ggml_time_us();
             const std::string word_language = !cc->detected_language.empty() ? cc->detected_language :

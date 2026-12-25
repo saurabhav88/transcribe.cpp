@@ -22,9 +22,13 @@ int main() {
     CHECK(!default_on(true, "Intel(R) Arc(TM) A770 Graphics"));
     CHECK(!default_on(true, "INTEL GRAPHICS"));
 
+    // AMD graphics, not yet run on one: off.
+    CHECK(!default_on(true, "AMD Radeon RX 7800 XT"));
+    CHECK(!default_on(true, "AMD Radeon(TM) 780M"));
+    CHECK(!default_on(true, "Radeon RX 580 Series"));
+
     // Other graphics: on.
     CHECK(default_on(true, "NVIDIA GeForce RTX 4090"));
-    CHECK(default_on(true, "AMD Radeon RX 7800 XT"));
     CHECK(default_on(true, "Apple M5 Max"));
 
     // The processor keeps flash whatever it is called.

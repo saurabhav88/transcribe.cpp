@@ -306,8 +306,9 @@ int main() {
             CHECK(tr.temperature_used <= 1.0f + 1e-3f);
             CHECK(tr.n_fallbacks >= 0);
             CHECK(tr.n_fallbacks <= 5); /* 6-tier tuple => 0..5 */
-            CHECK(tr.n_segments >= 0);
-            in_chunks += tr.n_segments;
+            const int added = transcribe_get_whisper_chunk_segment_count(ctx, i);
+            CHECK(added >= 0);
+            in_chunks += added;
         }
         /* Every segment belongs to exactly one window. */
         CHECK_EQ_INT(in_chunks, transcribe_n_segments(ctx));

@@ -64,6 +64,7 @@ int main() {
         return 77;
     }
     check_stand_in("Intel(R) Arc(TM) A770 Graphics", false);
+    check_stand_in("AMD Radeon RX 7800 XT", false);
     check_stand_in("NVIDIA GeForce RTX 4090", true);
 
     int checked = 0;
