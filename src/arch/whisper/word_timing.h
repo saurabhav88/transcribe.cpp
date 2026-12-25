@@ -60,10 +60,11 @@ std::vector<int> dtw_token_frames(const std::vector<std::vector<float>> & qk,
 // the median word duration, capped as the reference caps it.
 double dtw_word_times(std::vector<std::vector<TimedWord>> & segments, const std::vector<int> & token_frames);
 
-// The reference splits a word at a mark that has no space around it ("d" +
-// "'eau", "30" + ".000"). This puts such words back together, first start to
-// last end. Run it on one segment's words after every time correction, so the
-// corrections see the words the reference would.
+// The reference splits a word at a mark that has no space in front of it
+// ("d" + "'eau", "30" + ".000", "C" + "#"). This puts such words back together,
+// first start to last end, so the rows a caller gets are the words as written.
+// Run it on one segment's words after every time correction, so the corrections
+// see the words the reference would.
 void join_marks(std::vector<TimedWord> & words);
 
 struct SegmentBounds {

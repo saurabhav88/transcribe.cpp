@@ -346,7 +346,7 @@ void join_marks(std::vector<TimedWord> & words) {
     size_t last = 0;
     for (size_t k = 1; k < words.size(); ++k) {
         const std::string & text = words[k].text;
-        if (text.size() > 1 && within(text.substr(0, 1), kAsciiPunctuation)) {
+        if (!text.empty() && within(text.substr(0, 1), kAsciiPunctuation)) {
             words[last].t1 = words[k].t1;
             append_word(words[last], words[k]);
         } else if (++last != k) {

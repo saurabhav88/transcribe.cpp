@@ -233,9 +233,16 @@ void marks_inside_a_word_join_it_again() {
         CHECK(joined[0].tokens.size() == 2);
     }
     CHECK(timed({ " 30", ".000" }).size() == 1);
-    // Not joined: a mark after a space, a lone mark, and the first word.
+    // A lone mark written against a word is part of it, so a caller can join the rows with spaces.
+    const std::vector<TimedWord> sharp = timed({ " C", "#", " 50", "%", " well", "-", " then" });
+    CHECK(sharp.size() == 4);
+    if (sharp.size() == 4) {
+        CHECK(sharp[0].text == " C#" && near(sharp[0].t1, 1.5));
+        CHECK(sharp[1].text == " 50%" && sharp[2].text == " well-" && sharp[3].text == " then");
+    }
+    // Not joined: a mark after a space, and the first word.
     CHECK(timed({ " say", " \"no" }).size() == 2);
-    CHECK(timed({ " well", "-", " then" }).size() == 3);
+    CHECK(timed({ " you", " &", " me" }).size() == 3);
     CHECK(timed({ "'em", " all" }).size() == 2);
     CHECK(timed({}).empty());
 }
