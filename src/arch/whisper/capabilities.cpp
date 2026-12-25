@@ -1,10 +1,11 @@
 // arch/whisper/capabilities.cpp - Whisper ASR capability defaults.
 
 #include "whisper.h"
+#include "word_timing.h"
 
 namespace transcribe::whisper {
 
-void apply_family_invariants(transcribe_model & model) {
+void apply_family_invariants(transcribe_model & model, const WhisperHParams & hp) {
     transcribe_capabilities & caps = model.caps;
 
     caps.native_sample_rate = 16000;
@@ -15,10 +16,11 @@ void apply_family_invariants(transcribe_model & model) {
     caps.supports_translate       = true;
     // supports_streaming left at its zero-init default (false).
 
-    // Segment timestamps via the timestamp-token stream (ids 50364+).
-    // Word-level DTW timing is not yet implemented; cap at SEGMENT so the
-    // dispatcher rejects WORD-grain requests rather than falling back.
-    caps.max_timestamp_kind = TRANSCRIBE_TIMESTAMPS_SEGMENT;
+    // Segment timestamps via the timestamp-token stream (ids 50364+). Word
+    // times (word_timing.h) need the model's alignment heads, so only models
+    // with a known list advertise them.
+    const bool words = !alignment_heads(hp.dec_n_layers, hp.dec_d_model, hp.dec_n_heads, hp.dec_vocab_size).empty();
+    caps.max_timestamp_kind = words ? TRANSCRIBE_TIMESTAMPS_WORD : TRANSCRIBE_TIMESTAMPS_SEGMENT;
 
     // Run knobs are reached through transcribe_whisper_run_ext. No PNC/ITN
     // runtime toggle — whisper emits whatever its training distribution does.

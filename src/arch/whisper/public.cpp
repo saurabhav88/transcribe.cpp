@@ -168,6 +168,23 @@ extern "C" transcribe_status transcribe_whisper_detect_language(struct transcrib
     return TRANSCRIBE_OK;
 }
 
+extern "C" transcribe_status transcribe_whisper_get_detected_language_logprob(const struct transcribe_session * session,
+                                                                              float * out_logprob) {
+    if (out_logprob == nullptr) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    *out_logprob    = 0.0f;
+    const auto * wc = maybe_whisper_context(session);
+    if (wc == nullptr) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    if (!wc->has_result || !wc->ew_language_detection_ran || !wc->ew_detected_language_logprob_valid) {
+        return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
+    }
+    *out_logprob = wc->ew_detected_language_logprob;
+    return TRANSCRIBE_OK;
+}
+
 extern "C" transcribe_status transcribe_whisper_set_progress_callback(struct transcribe_session *            session,
                                                                       transcribe_whisper_progress_callback cb,
                                                                       void *                                userdata) {

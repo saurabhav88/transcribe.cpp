@@ -449,7 +449,7 @@ transcribe_status resolve_tensors(const transcribe::bin_loader::WhisperBinModel 
 // values since there are no GGUF KVs. lang_codes (owned on the model) backs the
 // caps.languages pointer table; its lifetime matches the WhisperModel.
 void apply_caps_and_languages(WhisperModel & m, const transcribe::bin_loader::WhisperBinModel & bm) {
-    apply_family_invariants(m);
+    apply_family_invariants(m, m.hparams);
 
     if (!bm.is_multilingual) {
         m.caps.supports_language_detect = false;

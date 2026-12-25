@@ -296,6 +296,21 @@ transcribe_apply_warnings(transcribe_decode_budget_unit)
 add_test(NAME transcribe_decode_budget_unit COMMAND transcribe_decode_budget_unit)
 
 # -----------------------------------------------------------------------------
+# Whisper word-time rules (pure host, no model)
+
+add_executable(transcribe_whisper_word_timing_unit
+    whisper_word_timing_unit.cpp)
+
+target_link_libraries(transcribe_whisper_word_timing_unit PRIVATE transcribe ggml)
+
+target_include_directories(transcribe_whisper_word_timing_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_whisper_word_timing_unit)
+
+add_test(NAME transcribe_whisper_word_timing_unit COMMAND transcribe_whisper_word_timing_unit)
+
+# -----------------------------------------------------------------------------
 # Phrase boosting automaton (pure host, no model)
 
 add_executable(transcribe_phrase_boost_unit

@@ -23,6 +23,7 @@
 #include "transcribe-prompting.h"
 #include "weights.h"
 #include "whisper.h"
+#include "word_timing.h"
 
 // miniz (vendored, src/third_party/miniz) replaces system zlib for the
 // compression-ratio heuristic below. Built trimmed with
@@ -413,7 +414,7 @@ transcribe_status whisper_load_header(Loader &                             loade
 
     // Capabilities: apply family invariants, then let the GGUF KV
     // override, then install the language list from general.languages.
-    apply_family_invariants(*m);
+    apply_family_invariants(*m, m->hparams);
     m->caps.n_languages = 0;
     m->caps.languages   = nullptr;
 
@@ -1112,6 +1113,7 @@ void apply_whisper_timestamp_rules(std::vector<float> &         logits,
 struct WhisperSegmentResult {
     std::vector<transcribe_session::SegmentEntry> segments;
     std::vector<std::vector<int32_t>>             prev_chunk_segments;
+    std::vector<std::pair<int, int>>              ranges;  // per segment: [begin, end) in generated_ids
     int                                           segment_offset_frames = 0;
 };
 
@@ -1215,6 +1217,7 @@ WhisperSegmentResult whisper_retrieve_segment(const std::vector<int32_t> &  gene
                 seg.text = decode_range(last_slice, current_slice);
                 if (!seg.text.empty()) {
                     out.segments.push_back(std::move(seg));
+                    out.ranges.emplace_back(last_slice, current_slice);
                 }
             }
             out.prev_chunk_segments.emplace_back(generated_ids.begin() + last_slice,
@@ -1243,6 +1246,7 @@ WhisperSegmentResult whisper_retrieve_segment(const std::vector<int32_t> &  gene
             seg.text  = decode_range(0, gn);
             if (!seg.text.empty()) {
                 out.segments.push_back(std::move(seg));
+                out.ranges.emplace_back(0, gn);
             }
         }
         if (gn > 0) {
@@ -1415,8 +1419,14 @@ transcribe_status whisper_run(transcribe_session *          session,
 
     const transcribe_timestamp_kind requested_timestamps =
         params != nullptr ? params->timestamps : TRANSCRIBE_TIMESTAMPS_NONE;
-    if (requested_timestamps == TRANSCRIBE_TIMESTAMPS_WORD) {
-        return TRANSCRIBE_ERR_UNSUPPORTED_TIMESTAMPS;
+    const bool                 want_words = requested_timestamps == TRANSCRIBE_TIMESTAMPS_WORD;
+    std::vector<AlignmentHead> heads;
+    if (want_words) {
+        heads = alignment_heads(cm->hparams.dec_n_layers, cm->hparams.dec_d_model, cm->hparams.dec_n_heads,
+                                cm->hparams.dec_vocab_size);
+        if (heads.empty()) {
+            return TRANSCRIBE_ERR_UNSUPPORTED_TIMESTAMPS;
+        }
     }
     // AUTO resolves to NONE under a transcript prefix: the timestamp rules
     // restart after the prefix and force an initial timestamp near 0 s while
@@ -1424,7 +1434,7 @@ transcribe_status whisper_run(transcribe_session *          session,
     // An explicit SEGMENT request with a prefix is rejected in run_validate.
     const bool has_prefix              = params != nullptr && transcribe::prompting::has_text(params->prefix);
     const bool want_segment_timestamps = (requested_timestamps == TRANSCRIBE_TIMESTAMPS_AUTO && !has_prefix) ||
-                                         requested_timestamps == TRANSCRIBE_TIMESTAMPS_SEGMENT;
+                                         requested_timestamps == TRANSCRIBE_TIMESTAMPS_SEGMENT || want_words;
 
     // Multilingual variants emit <|lang|> + <|task|> in the decoder prefix;
     // .en variants have just <|sot|> and no translate/transcribe/language
@@ -1542,7 +1552,9 @@ transcribe_status whisper_run(transcribe_session *          session,
         }
         cc->raw_text    = whisper_decode_raw(cm->tok, all_raw_ids, timestamp_begin);
         cc->full_text   = std::move(text);
-        cc->result_kind = want_segment_timestamps ? TRANSCRIBE_TIMESTAMPS_SEGMENT : TRANSCRIBE_TIMESTAMPS_NONE;
+        cc->result_kind = want_words              ? TRANSCRIBE_TIMESTAMPS_WORD :
+                          want_segment_timestamps ? TRANSCRIBE_TIMESTAMPS_SEGMENT :
+                                                    TRANSCRIBE_TIMESTAMPS_NONE;
         cc->has_result  = true;
 
         if (whisper_perf_enabled()) {
@@ -1740,6 +1752,11 @@ transcribe_status whisper_run(transcribe_session *          session,
     // Per-chunk; HF auto-disables when the previous chunk's accepted
     // temperature was hot (>= 0.5). Init to the user knob; flipped at chunk end.
     bool do_condition_on_prev_tokens = wp->condition_on_prev_tokens;
+
+    const VoiceMap voice           = want_words ? voice_map(pcm, n_samples) : VoiceMap{};
+    const double   audio_s         = static_cast<double>(n_samples) / 16000.0;
+    double         last_speech_end = 0.0;  // seconds; alignment fixups
+    int64_t        t_words_us      = 0;
 
     int seek = 0;
     while (seek < total_mel_frames) {
@@ -2579,8 +2596,149 @@ transcribe_status whisper_run(transcribe_session *          session,
         // pairs" branch, full-chunk advance, no per-chunk segment emission.
         WhisperSegmentResult seg_res = whisper_retrieve_segment(generated_ids, cm->tok, time_offset_ms, seek_num_frames,
                                                                 want_segment_timestamps, timestamp_begin, vocab_size);
+        const size_t         first_new_segment = cc->segments.size();
         for (auto & seg : seg_res.segments) {
             cc->segments.push_back(std::move(seg));
+        }
+        if (want_words && !seg_res.ranges.empty()) {
+            const int64_t     t_words_start = ggml_time_us();
+            const std::string word_language = !cc->detected_language.empty() ? cc->detected_language :
+                                              (params != nullptr && params->language != nullptr) ?
+                                                                               std::string(params->language) :
+                                                                               std::string("en");
+            const size_t      n_new         = seg_res.ranges.size();
+
+            // Text tokens of each new segment.
+            std::vector<std::vector<int32_t>> seg_ids(n_new);
+            for (size_t k = 0; k < n_new; ++k) {
+                for (int i = seg_res.ranges[k].first; i < seg_res.ranges[k].second; ++i) {
+                    const int32_t id = generated_ids[static_cast<size_t>(i)];
+                    if (id >= 0 && id < eos_id) {
+                        seg_ids[k].push_back(id);
+                    }
+                }
+            }
+
+            std::vector<std::vector<TimedWord>> seg_words(n_new);
+            const int                           sot_len = is_multilingual ? 3 : 1;
+            std::vector<int32_t>                all_ids;
+            for (size_t k = 0; k < n_new; ++k) {
+                all_ids.insert(all_ids.end(), seg_ids[k].begin(), seg_ids[k].end());
+            }
+            std::vector<int32_t> tokens;
+            tokens.push_back(cm->hparams.decoder_start_token_id);
+            if (is_multilingual) {
+                tokens.push_back(lang_token);
+                tokens.push_back(task_token);
+            }
+            tokens.push_back(cm->hparams.no_timestamps_token_id);
+            tokens.insert(tokens.end(), all_ids.begin(), all_ids.end());
+            tokens.push_back(eos_id);
+            const int n_tokens = static_cast<int>(tokens.size());
+
+            if (!all_ids.empty() && n_tokens <= static_cast<int>(n_ctx_decoder)) {
+                cc->kv_cache.n    = 0;
+                cc->kv_cache.head = 0;
+                if (!new_compute_ctx(16 * 1024 * 1024)) {
+                    return TRANSCRIBE_ERR_OOM;
+                }
+                const int    kv_pad = kv_pad_self_attn(cm->plan.primary_kind, cc->decoder_use_flash);
+                DecoderBuild db = build_alignment_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache,
+                                                        n_tokens, T_enc_local, kv_pad, cc->decoder_use_flash, heads);
+                if (db.graph == nullptr) {
+                    return TRANSCRIBE_ERR_GGUF;
+                }
+                ggml_backend_sched_reset(cc->sched);
+                if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, db.graph, "whisper")) {
+                    return TRANSCRIBE_ERR_OOM;
+                }
+                ggml_backend_tensor_set(db.token_ids_in, tokens.data(), 0, tokens.size() * sizeof(int32_t));
+                std::vector<int32_t> pos_ids(tokens.size());
+                for (int i = 0; i < n_tokens; ++i) {
+                    pos_ids[static_cast<size_t>(i)] = i;
+                }
+                ggml_backend_tensor_set(ggml_graph_get_tensor(db.graph, "dec.pos_ids"), pos_ids.data(), 0,
+                                        pos_ids.size() * sizeof(int32_t));
+                const int          n_kv = static_cast<int>(db.causal_mask_in->ne[0]);
+                std::vector<float> mask(static_cast<size_t>(n_kv) * tokens.size());
+                for (int q = 0; q < n_tokens; ++q) {
+                    for (int k = 0; k < n_kv; ++k) {
+                        mask[static_cast<size_t>(q) * n_kv + k] = (k <= q) ? 0.0f : -1e9f;
+                    }
+                }
+                ggml_backend_tensor_set(db.causal_mask_in, mask.data(), 0, mask.size() * sizeof(float));
+                if (db.cross_mask_in != nullptr) {
+                    const int          n_kv_cross = static_cast<int>(db.cross_mask_in->ne[0]);
+                    std::vector<float> cross(static_cast<size_t>(n_kv_cross) * tokens.size());
+                    for (int q = 0; q < n_tokens; ++q) {
+                        for (int k = 0; k < n_kv_cross; ++k) {
+                            cross[static_cast<size_t>(q) * n_kv_cross + k] = (k < T_enc_local) ? 0.0f : -1e9f;
+                        }
+                    }
+                    ggml_backend_tensor_set(db.cross_mask_in, cross.data(), 0, cross.size() * sizeof(float));
+                }
+                if (ggml_backend_sched_graph_compute(cc->sched, db.graph) != GGML_STATUS_SUCCESS) {
+                    return TRANSCRIBE_ERR_BACKEND;
+                }
+
+                std::vector<std::vector<float>> qk(db.alignment_qk.size());
+                int                             stride = 0;
+                for (size_t h = 0; h < qk.size(); ++h) {
+                    ggml_tensor * t = db.alignment_qk[h];
+                    stride          = static_cast<int>(t->ne[0]);
+                    qk[h].resize(static_cast<size_t>(ggml_nelements(t)));
+                    ggml_backend_tensor_get(t, qk[h].data(), 0, ggml_nbytes(t));
+                }
+                // Only the real audio of the window, never its zero padding.
+                const int   real_frames = std::max(1, std::min(seek_num_frames, total_real_mel_frames - seek)) / 2;
+                const float qk_scale =
+                    1.0f / std::sqrt(static_cast<float>(cm->hparams.dec_d_model / cm->hparams.dec_n_heads));
+                const std::vector<int> starts = dtw_token_frames(
+                    qk, n_tokens, stride, std::min({ real_frames, stride, T_enc_local }), sot_len, qk_scale);
+
+                std::vector<TimedWord> words  = split_into_words(cm->tok, all_ids, word_language);
+                const double           median = dtw_word_times(words, starts);
+                const double           offset = static_cast<double>(time_offset_ms) / 1000.0;
+                for (auto & w : words) {
+                    w.t0 += offset;
+                    w.t1 += offset;
+                }
+                // Hand the words back to their segments by token count.
+                size_t at = 0;
+                for (size_t k = 0; k < n_new; ++k) {
+                    size_t taken = 0;
+                    while (at < words.size() && taken < seg_ids[k].size()) {
+                        taken += words[at].tokens.size();
+                        seg_words[k].push_back(std::move(words[at++]));
+                    }
+                    const transcribe_session::SegmentEntry & seg = cc->segments[first_new_segment + k];
+                    dtw_segment_fixups(seg_words[k],
+                                       SegmentBounds{ static_cast<double>(seg.t0_ms) / 1000.0,
+                                                      static_cast<double>(seg.t1_ms) / 1000.0 },
+                                       median, last_speech_end);
+                }
+            }
+
+            for (size_t k = 0; k < n_new; ++k) {
+                transcribe_session::SegmentEntry & seg = cc->segments[first_new_segment + k];
+                seg.first_word                         = static_cast<int>(cc->words.size());
+                for (const auto & w : seg_words[k]) {
+                    const size_t a = w.text.find_first_not_of(' ');
+                    if (a == std::string::npos) {
+                        continue;
+                    }
+                    TimedWord timed = w;
+                    dtw_calibrate(timed, voice, audio_s);
+                    transcribe_session::WordEntry we{};
+                    we.text      = w.text.substr(a, w.text.find_last_not_of(' ') - a + 1);
+                    we.t0_ms     = static_cast<int64_t>(std::llround(std::max(0.0, timed.t0) * 1000.0));
+                    we.t1_ms     = std::max(we.t0_ms, static_cast<int64_t>(std::llround(timed.t1 * 1000.0)));
+                    we.seg_index = static_cast<int>(first_new_segment + k);
+                    cc->words.push_back(std::move(we));
+                }
+                seg.n_words = static_cast<int>(cc->words.size()) - seg.first_word;
+            }
+            t_words_us += ggml_time_us() - t_words_start;
         }
         int                                 segment_offset_frames = seg_res.segment_offset_frames;
         std::vector<std::vector<int32_t>> & prev_chunk_segments   = seg_res.prev_chunk_segments;
@@ -2627,6 +2785,9 @@ transcribe_status whisper_run(transcribe_session *          session,
     }
 
     commit_result();
+    if (want_words && whisper_perf_enabled()) {
+        std::fprintf(stderr, "whisper words: %.2f ms\n", static_cast<double>(t_words_us) / 1000.0);
+    }
     if (cc->ew_progress_cb != nullptr) {
         cc->ew_progress_cb(static_cast<int64_t>(total_real_mel_frames), static_cast<int64_t>(total_real_mel_frames),
                            cc->ew_progress_userdata);
@@ -3576,7 +3737,7 @@ static transcribe_status whisper_run_validate(const transcribe_session * ctx, co
     // (AUTO resolves to NONE instead; see whisper_run). And like openai, the
     // prefix may take at most half the decoder window.
     if (params != nullptr && transcribe::prompting::has_text(params->prefix)) {
-        if (params->timestamps == TRANSCRIBE_TIMESTAMPS_SEGMENT) {
+        if (params->timestamps == TRANSCRIBE_TIMESTAMPS_SEGMENT || params->timestamps == TRANSCRIBE_TIMESTAMPS_WORD) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                     "whisper run: a transcript prefix does not compose with segment timestamps; use NONE or AUTO");
             return TRANSCRIBE_ERR_INVALID_ARG;

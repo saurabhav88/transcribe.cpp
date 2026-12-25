@@ -18,6 +18,7 @@
 #pragma once
 
 #include "ggml.h"
+#include "word_timing.h"
 
 #include <vector>
 
@@ -59,7 +60,24 @@ struct DecoderBuild {
 
     DecoderDumps  dumps{};
     ggml_cgraph * graph = nullptr;
+
+    // build_alignment_graph only: per alignment head, cross-attention scores
+    // before softmax, f32 [T_enc_pad, n_tokens].
+    std::vector<ggml_tensor *> alignment_qk;
 };
+
+// One pass over an already decoded prompt (n_past = 0) that returns the
+// cross-attention scores of `heads` instead of logits. Uses the cross-K/V
+// cache the window's decode filled; overwrites the self-attention cache.
+DecoderBuild build_alignment_graph(ggml_context *                     compute_ctx,
+                                   const WhisperWeights &             weights,
+                                   const WhisperHParams &             hp,
+                                   WhisperKvCache &                   kv_cache,
+                                   int                                n_tokens,
+                                   int                                T_enc,
+                                   int                                kv_pad,
+                                   bool                               use_flash,
+                                   const std::vector<AlignmentHead> & heads);
 
 // Build a decoder prefill graph in compute_ctx (no KV cache). Used
 // only by the language-detection forward pass on the first chunk;

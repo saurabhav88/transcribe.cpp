@@ -1,0 +1,90 @@
+// arch/whisper/word_timing.h - word start and end times for Whisper.
+//
+// Alignment as openai-whisper does it (timing.py): dynamic time warping over
+// the decoder's cross-attention weights of the model's alignment heads, then
+// two measured corrections (dtw_calibrate). It takes only what a finished
+// window produced and does not change decoding.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace transcribe {
+class Tokenizer;
+}
+
+namespace transcribe::whisper {
+
+struct TimedWord {
+    std::string          text;      // as decoded, keeps its leading space
+    std::vector<int32_t> tokens;    // text token ids, punctuation included
+    double               t0 = 0.0;  // seconds from the start of the audio
+    double               t1 = 0.0;
+};
+
+// Splits text tokens into words: on spaces, or per code point for languages
+// written without them. Punctuation is merged into its neighbour and does not
+// move that neighbour's times.
+std::vector<TimedWord> split_into_words(const transcribe::Tokenizer & tok,
+                                        const std::vector<int32_t> &  ids,
+                                        const std::string &           language);
+
+// Joins punctuation words onto their neighbour, keeping the neighbour's times.
+void merge_punctuation(std::vector<TimedWord> & words);
+
+struct AlignmentHead {
+    int layer = 0;
+    int head  = 0;
+};
+
+// Heads for the models this build knows, by decoder shape. Empty when unknown.
+std::vector<AlignmentHead> alignment_heads(int n_dec_layers, int d_model, int n_heads, int64_t vocab_size);
+
+// `qk[h]` holds head h's cross-attention scores before softmax, row per input
+// token: qk[h][token * stride + frame]. Rows are the whole alignment prompt:
+// sot_len prefix tokens, <|notimestamps|>, the text tokens, <|eot|>.
+// Returns the start frame (20 ms each) of every text token plus one for eot.
+std::vector<int> dtw_token_frames(const std::vector<std::vector<float>> & qk,
+                                  int                                     n_tokens,
+                                  int                                     stride,
+                                  int                                     n_frames,
+                                  int                                     sot_len,
+                                  float                                   qk_scale);
+
+// Gives `words` (split, not yet merged) their times from the token start
+// frames, applies the reference's long-word limits and merges punctuation.
+// Times are relative to the window. Returns the median word duration, capped
+// as the reference caps it.
+double dtw_word_times(std::vector<TimedWord> & words, const std::vector<int> & token_frames);
+
+struct SegmentBounds {
+    double t0 = 0.0;
+    double t1 = 0.0;
+};
+
+// The reference's per-segment corrections after a pause and at segment edges.
+void dtw_segment_fixups(std::vector<TimedWord> & words,
+                        SegmentBounds            segment,
+                        double                   median_duration,
+                        double &                 last_speech_end);
+
+// Which 10 ms frames of the whole audio hold sound.
+struct VoiceMap {
+    std::vector<float> rms;
+    float              threshold = 0.0f;
+};
+
+VoiceMap voice_map(const float * pcm, int n_samples);
+
+// Two corrections to the aligned times, both measured (#547). The alignment
+// runs early, so both edges move later; and it has no notion of silence, so a
+// word beside a pause is cut back to the part of its span that holds sound,
+// without the tail of the word before it. Times are seconds from the start of
+// the audio. A span without any sound keeps its shifted times.
+void dtw_calibrate(TimedWord & word, const VoiceMap & voice, double duration_s);
+
+}  // namespace transcribe::whisper

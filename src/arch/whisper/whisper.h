@@ -32,7 +32,7 @@ typedef struct ggml_backend_sched *  ggml_backend_sched_t;
 
 namespace transcribe::whisper {
 
-void apply_family_invariants(transcribe_model & model);
+void apply_family_invariants(transcribe_model & model, const WhisperHParams & hp);
 
 // KV cache for the autoregressive decoder. Self-attention cache grows one
 // entry per decode step until EOS; cross-attention cache is computed once from

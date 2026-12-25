@@ -256,6 +256,20 @@ TRANSCRIBE_API transcribe_status transcribe_whisper_set_progress_callback(struct
                                                                           transcribe_whisper_progress_callback cb,
                                                                           void *                                userdata);
 
+/*
+ * Confidence of the language the session's last transcribe_run picked by
+ * itself: the log probability over the language tokens, the same quantity
+ * transcribe_whisper_detect_language reports, read without a second pass.
+ * The code itself is transcribe_detected_language().
+ * Returns:
+ *   TRANSCRIBE_ERR_INVALID_ARG  NULL pointers or a non-Whisper session.
+ *   TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE  no result, or the last run was given
+ *                               a language (or the model has none to pick).
+ *   TRANSCRIBE_OK               *out_logprob <= 0.
+ */
+TRANSCRIBE_API transcribe_status
+transcribe_whisper_get_detected_language_logprob(const struct transcribe_session * session, float * out_logprob);
+
 /* ----------------------------------------------------------------------- */
 /* EnviousWispr fork additions (#5414): Cohere Transcribe 2 (cohere_v2)    */
 /* ----------------------------------------------------------------------- */

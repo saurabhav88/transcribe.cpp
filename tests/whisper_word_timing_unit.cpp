@@ -1,0 +1,162 @@
+// whisper_word_timing_unit.cpp - word-time rules of arch/whisper/word_timing.h.
+// Pure host-side: no model. Covers the alignment path, the merge of
+// punctuation, the segment-edge corrections and the calibration that cuts a
+// word back to the part of its span that holds sound.
+
+#include "arch/whisper/word_timing.h"
+
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace {
+
+using transcribe::whisper::TimedWord;
+using transcribe::whisper::VoiceMap;
+
+int g_failures = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        if (!(cond)) {                                                           \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            ++g_failures;                                                        \
+        }                                                                        \
+    } while (0)
+
+bool near(double a, double b) {
+    return std::fabs(a - b) < 1e-6;
+}
+
+TimedWord word(const std::string & text, int n_tokens, double t0 = 0.0, double t1 = 0.0) {
+    TimedWord w;
+    w.text = text;
+    w.tokens.assign(static_cast<size_t>(n_tokens), 7);
+    w.t0 = t0;
+    w.t1 = t1;
+    return w;
+}
+
+// Sound in [from_s, to_s) for each pair, silence elsewhere.
+std::vector<float> audio(double total_s, const std::vector<std::pair<double, double>> & voiced) {
+    std::vector<float> pcm(static_cast<size_t>(total_s * 16000.0), 0.0f);
+    for (const auto & v : voiced) {
+        for (size_t i = static_cast<size_t>(v.first * 16000.0); i < static_cast<size_t>(v.second * 16000.0); ++i) {
+            pcm[i] = i % 2 == 0 ? 0.2f : -0.2f;
+        }
+    }
+    return pcm;
+}
+
+// A prompt of sot, notimestamps, two text tokens and eot. Each row that the
+// path walks attends to its own block of frames.
+void alignment_follows_the_attention() {
+    constexpr int sot_len  = 1;
+    constexpr int n_tokens = sot_len + 1 + 2 + 1;  // sot, notimestamps, 2 text, eot
+    constexpr int n_frames = 30;
+    constexpr int stride   = 32;
+
+    // Row sot_len + i predicts token i of [text, text, eot].
+    std::vector<float> head(static_cast<size_t>(n_tokens) * stride, 0.0f);
+    const int          peak[3][2] = {
+        { 0,  10 },
+        { 10, 20 },
+        { 20, 30 }
+    };
+    for (int i = 0; i < 3; ++i) {
+        for (int f = peak[i][0]; f < peak[i][1]; ++f) {
+            head[static_cast<size_t>(sot_len + i) * stride + f] = 20.0f;
+        }
+    }
+    const std::vector<int> starts =
+        transcribe::whisper::dtw_token_frames({ head }, n_tokens, stride, n_frames, sot_len, 1.0f);
+    CHECK(starts.size() == 3);
+    if (starts.size() == 3) {
+        CHECK(starts[0] == 0);
+        CHECK(std::abs(starts[1] - 10) <= 1);
+        CHECK(std::abs(starts[2] - 20) <= 1);
+    }
+    CHECK(transcribe::whisper::dtw_token_frames({}, n_tokens, stride, n_frames, sot_len, 1.0f).empty());
+}
+
+void word_times_come_from_token_starts() {
+    std::vector<TimedWord> words = { word(" one", 1), word(" two", 2), word(".", 1) };
+    // Start frames (20 ms) of the four tokens plus eot.
+    transcribe::whisper::dtw_word_times(words, { 0, 10, 15, 20, 21 });
+    CHECK(words.size() == 2);
+    if (words.size() == 2) {
+        CHECK(words[0].text == " one");
+        CHECK(near(words[0].t0, 0.0));
+        CHECK(near(words[0].t1, 0.2));
+        // The full stop joins the word before it without moving its times.
+        CHECK(words[1].text == " two.");
+        CHECK(near(words[1].t0, 0.2));
+        CHECK(near(words[1].t1, 0.4));
+    }
+}
+
+void a_long_first_word_after_a_pause_is_shortened() {
+    std::vector<TimedWord> words           = { word(" late", 1, 0.0, 5.0), word(" next", 1, 5.0, 5.3) };
+    double                 last_speech_end = 0.0;
+    transcribe::whisper::dtw_segment_fixups(words, { 4.6, 5.3 }, 0.3, last_speech_end);
+    CHECK(words[0].t0 > 4.0);
+    CHECK(near(words[0].t1, 5.0));
+    CHECK(near(last_speech_end, 5.3));
+}
+
+void calibration_moves_later_and_cuts_silence() {
+    const std::vector<float> pcm = audio(4.0, {
+                                                  { 0.5, 1.0 },
+                                                  { 2.0, 2.8 }
+    });
+    const VoiceMap           map = transcribe::whisper::voice_map(pcm.data(), static_cast<int>(pcm.size()));
+
+    // Inside sound: only the 60 ms shift.
+    TimedWord inside = word(" a", 1, 0.6, 0.8);
+    transcribe::whisper::dtw_calibrate(inside, map, 4.0);
+    CHECK(near(inside.t0, 0.66));
+    CHECK(near(inside.t1, 0.86));
+
+    // Span reaching back into the pause: the start moves up to the sound.
+    TimedWord after_pause = word(" b", 1, 1.3, 2.4);
+    transcribe::whisper::dtw_calibrate(after_pause, map, 4.0);
+    CHECK(near(after_pause.t0, 2.0));
+    CHECK(near(after_pause.t1, 2.46));
+
+    // Span opening with the tail of the word before: the tail is dropped.
+    TimedWord with_tail = word(" c", 1, 0.8, 2.4);
+    transcribe::whisper::dtw_calibrate(with_tail, map, 4.0);
+    CHECK(near(with_tail.t0, 2.0));
+
+    // Span running into the pause: the end comes back to the sound.
+    TimedWord before_pause = word(" d", 1, 0.6, 1.6);
+    transcribe::whisper::dtw_calibrate(before_pause, map, 4.0);
+    CHECK(near(before_pause.t1, 1.0));
+
+    // No sound in the span, and past the end of the audio: times stay in order.
+    TimedWord silent = word(" e", 1, 1.3, 1.6);
+    transcribe::whisper::dtw_calibrate(silent, map, 4.0);
+    CHECK(near(silent.t0, 1.36));
+    TimedWord beyond = word(" f", 1, 3.99, 4.5);
+    transcribe::whisper::dtw_calibrate(beyond, map, 4.0);
+    CHECK(near(beyond.t0, 4.0));
+    CHECK(near(beyond.t1, 4.0));
+
+    // Audio shorter than one frame has no map and keeps the shifted times.
+    const std::vector<float> tiny(100, 0.1f);
+    const VoiceMap           none = transcribe::whisper::voice_map(tiny.data(), static_cast<int>(tiny.size()));
+    TimedWord                w    = word(" g", 1, 0.0, 0.001);
+    transcribe::whisper::dtw_calibrate(w, none, 100.0 / 16000.0);
+    CHECK(w.t0 <= w.t1);
+}
+
+}  // namespace
+
+int main() {
+    alignment_follows_the_attention();
+    word_times_come_from_token_starts();
+    a_long_first_word_after_a_pause_is_shortened();
+    calibration_moves_later_and_cuts_silence();
+    return g_failures == 0 ? 0 : 1;
+}

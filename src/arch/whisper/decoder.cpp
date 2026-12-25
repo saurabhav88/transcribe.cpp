@@ -382,7 +382,8 @@ ggml_tensor * mha_cross_cached(ggml_context *   ctx,
                                int              d_model,
                                int              il,
                                int              T_enc,
-                               bool             use_flash) {
+                               bool             use_flash,
+                               ggml_tensor **   scores = nullptr) {
     const int     head_dim = d_model / n_heads;
     const float   scale    = 1.0f / std::sqrt(static_cast<float>(head_dim));
     const int64_t n_tokens = x->ne[1];
@@ -418,6 +419,9 @@ ggml_tensor * mha_cross_cached(ggml_context *   ctx,
         o = ggml_reshape_2d(ctx, o, d_model, n_tokens);
     } else {
         ggml_tensor * kq      = ggml_mul_mat(ctx, K, Q);
+        if (scores != nullptr) {
+            *scores = kq;  // [T_enc_pad, n_tokens, n_heads], unscaled
+        }
         ggml_tensor * kq_soft = ggml_soft_max_ext(ctx, kq, mask, scale, 0.0f);
         ggml_tensor * v_t     = ggml_cont(ctx, ggml_permute(ctx, V, 1, 0, 2, 3));
         o                     = ggml_mul_mat(ctx, v_t, kq_soft);
@@ -800,6 +804,107 @@ DecoderBuild build_decoder_graph_kv(ggml_context *         ctx,
 }
 
 // Static-topology single-token step graph (GPU dispatch path).
+DecoderBuild build_alignment_graph(ggml_context *                     ctx,
+                                   const WhisperWeights &             w,
+                                   const WhisperHParams &             hp,
+                                   WhisperKvCache &                   kv_cache,
+                                   int                                n_tokens,
+                                   int                                T_enc,
+                                   int                                kv_pad,
+                                   bool                               use_flash,
+                                   const std::vector<AlignmentHead> & heads) {
+    DecoderBuild db{};
+
+    const int n_blocks = static_cast<int>(w.dec_blocks.size());
+    int       last     = -1;
+    for (const auto & h : heads) {
+        if (h.layer < 0 || h.layer >= n_blocks || h.head < 0 || h.head >= hp.dec_n_heads) {
+            return db;
+        }
+        last = std::max(last, h.layer);
+    }
+    if (ctx == nullptr || n_tokens <= 0 || n_tokens > kv_cache.n_ctx || T_enc <= 0 || last < 0) {
+        return db;
+    }
+
+    int n_kv = n_tokens;
+    if (kv_pad > 1) {
+        n_kv = std::min<int>(std::max(kv_pad, static_cast<int>(GGML_PAD(n_tokens, kv_pad))), kv_cache.n_ctx);
+    }
+    const int d_model = hp.dec_d_model;
+    const int n_heads = hp.dec_n_heads;
+
+    db.token_ids_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_tokens);
+    named(db.token_ids_in, "dec.token_ids");
+    ggml_set_input(db.token_ids_in);
+    ggml_tensor * pos_ids_in = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_tokens);
+    named(pos_ids_in, "dec.pos_ids");
+    ggml_set_input(pos_ids_in);
+
+    db.causal_mask_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_kv, n_tokens);
+    named(db.causal_mask_in, "dec.causal_mask");
+    ggml_set_input(db.causal_mask_in);
+    ggml_tensor * causal_mask = ggml_cast(ctx, db.causal_mask_in, GGML_TYPE_F16);
+
+    ggml_tensor * cross_mask = nullptr;
+    const int     T_enc_pad  = kv_cache.T_enc_pad > 0 ? kv_cache.T_enc_pad : T_enc;
+    if (T_enc_pad > T_enc) {
+        db.cross_mask_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, T_enc_pad, n_tokens);
+        named(db.cross_mask_in, "dec.cross_mask");
+        ggml_set_input(db.cross_mask_in);
+        cross_mask = ggml_cast(ctx, db.cross_mask_in, GGML_TYPE_F16);
+    }
+
+    ggml_tensor * x = ggml_add(ctx, ggml_get_rows(ctx, w.dec_top.token_embd_w, db.token_ids_in),
+                               ggml_get_rows(ctx, w.dec_top.pos_emb_w, pos_ids_in));
+
+    db.graph = ggml_new_graph_custom(ctx, 8192, false);
+    if (db.graph == nullptr) {
+        return db;
+    }
+
+    db.alignment_qk.assign(heads.size(), nullptr);
+    for (int i = 0; i <= last; ++i) {
+        const auto & b = w.dec_blocks[i];
+        {
+            ggml_tensor * y = layer_norm(ctx, x, b.norm_self_w, b.norm_self_b);
+            y = mha_self_cached(ctx, db.graph, y, kv_cache, causal_mask, b.self_q_w, b.self_q_b, b.self_k_w, b.self_v_w,
+                                b.self_v_b, b.self_out_w, b.self_out_b, n_heads, d_model, i, /*n_past=*/0, n_tokens,
+                                n_kv, use_flash);
+            x = ggml_add(ctx, x, y);
+        }
+        bool wanted = false;
+        for (const auto & h : heads) {
+            wanted = wanted || h.layer == i;
+        }
+        ggml_tensor * scores = nullptr;
+        {
+            ggml_tensor * y = layer_norm(ctx, x, b.norm_cross_w, b.norm_cross_b);
+            // The fused attention kernel does not return its scores, so the
+            // layers that are read take the unfused path.
+            y = mha_cross_cached(ctx, y, kv_cache, cross_mask, b.cross_q_w, b.cross_q_b, b.cross_out_w, b.cross_out_b,
+                                 n_heads, d_model, i, T_enc, use_flash && !wanted, wanted ? &scores : nullptr);
+            x = ggml_add(ctx, x, y);
+        }
+        for (size_t k = 0; k < heads.size(); ++k) {
+            if (heads[k].layer != i) {
+                continue;
+            }
+            ggml_tensor * one = ggml_cont(ctx, ggml_view_2d(ctx, scores, scores->ne[0], scores->ne[1], scores->nb[1],
+                                                            static_cast<size_t>(heads[k].head) * scores->nb[2]));
+            ggml_set_output(one);
+            ggml_build_forward_expand(db.graph, one);
+            db.alignment_qk[k] = one;
+        }
+        if (i < last) {
+            ggml_tensor * y = layer_norm(ctx, x, b.norm_ffn_w, b.norm_ffn_b);
+            y               = ffn(ctx, y, b.ffn_fc1_w, b.ffn_fc1_b, b.ffn_fc2_w, b.ffn_fc2_b);
+            x               = ggml_add(ctx, x, y);
+        }
+    }
+    return db;
+}
+
 StepBuild build_step_graph(ggml_context *         ctx,
                            const WhisperWeights & w,
                            const WhisperHParams & hp,
