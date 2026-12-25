@@ -7,6 +7,14 @@
 
 #include "arch/whisper/logit_math.h"
 
+// Without these the test would pass on the plain code alone.
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(TRANSCRIBE_LOGITS_SSE2)
+#    error "the four-at-a-time path is not compiled for x86-64"
+#endif
+#if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(TRANSCRIBE_LOGITS_NEON)
+#    error "the four-at-a-time path is not compiled for arm64"
+#endif
+
 static int failures = 0;
 
 #define CHECK(cond, n)                                                              \
@@ -62,6 +70,11 @@ int main() {
             check(v);
         }
     }
+    // Entries far below the largest, where the fast exponential stops at its floor.
+    check({ 20.0f, -200.0f, -66.0f, -67.0f, -68.0f, 19.0f, -1000.0f, 0.0f, 5.0f });
+    // NaN beside finite entries is ignored.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    check({ 1.0f, nan, 3.0f, nan, 2.0f, 3.0f, -inf, nan, 0.0f });
     // The largest entry last, in the tail the vector loop does not reach.
     std::vector<float> tail(4099, -10.0f);
     tail.back() = 12.0f;
