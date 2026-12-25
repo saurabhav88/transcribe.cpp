@@ -994,6 +994,16 @@ static const transcribe::PhraseBoost * vocabulary_boost(ParakeetSession *       
     return pc->boost.empty() ? nullptr : &pc->boost;
 }
 
+constexpr const char kGreekFinalSigma[] = "\xCF\x82";
+
+// With special pieces stripped, the only <unk> ids still decoded are the ones
+// kept as a final sigma.
+static void write_final_sigma(std::string & text) {
+    for (size_t at = text.find("<unk>"); at != std::string::npos; at = text.find("<unk>", at)) {
+        text.replace(at, 5, kGreekFinalSigma);
+    }
+}
+
 // The alphabet lock for this run's language, or nullptr when there is none.
 static const LanguageLock * run_language_lock(ParakeetSession *             pc,
                                               const ParakeetModel *         pm,
@@ -1099,8 +1109,18 @@ transcribe_status build_result_from_raw_tokens(ParakeetSession *             pc,
     // default (gated on keep_special_tags / CLI --raw-tokens). See
     // is_strippable_special for the detection rules.
     const bool strip_tags = (params == nullptr) ? true : !params->keep_special_tags;
+    // One special piece is kept: the <unk> that stands for a Greek final sigma.
+    std::vector<const std::string *> pieces;
+    std::vector<uint8_t>             special;
     for (const TdtToken & rt : pc->raw_tokens) {
-        if (strip_tags && is_strippable_special(tok, rt.id)) {
+        pieces.push_back(&tok.token(rt.id));
+        special.push_back(is_strippable_special(tok, rt.id) ? 1 : 0);
+    }
+    const std::vector<uint8_t> final_sigmas = mark_greek_final_sigma(pieces, special);
+    for (size_t i = 0; i < pc->raw_tokens.size(); ++i) {
+        const TdtToken & rt          = pc->raw_tokens[i];
+        const bool       final_sigma = strip_tags && final_sigmas[i] != 0;
+        if (strip_tags && special[i] != 0 && !final_sigma) {
             continue;
         }
         transcribe_session::TokenEntry te;
@@ -1110,7 +1130,7 @@ transcribe_status build_result_from_raw_tokens(ParakeetSession *             pc,
         // duration_frames=0 yields a zero-width "point in time" token.
         const double end_frame = static_cast<double>(rt.step_at_emit) + static_cast<double>(rt.duration_frames);
         te.t1_ms               = static_cast<int64_t>(std::llround(frame_to_ms * end_frame));
-        te.text                = tok.decode(&rt.id, 1);
+        te.text                = final_sigma ? std::string(kGreekFinalSigma) : tok.decode(&rt.id, 1);
         pc->tokens.push_back(std::move(te));
     }
 
@@ -1173,6 +1193,9 @@ transcribe_status build_result_from_raw_tokens(ParakeetSession *             pc,
                 id_buf.push_back(pc->tokens[static_cast<size_t>(wd.first_token + j)].id);
             }
             std::string text = tok.decode(id_buf.data(), wd.n_tokens);
+            if (strip_tags) {
+                write_final_sigma(text);
+            }
             if (!text.empty() && text.front() == ' ') {
                 text.erase(text.begin());
             }
@@ -1190,6 +1213,9 @@ transcribe_status build_result_from_raw_tokens(ParakeetSession *             pc,
             all_ids.push_back(tk.id);
         }
         std::string full = tok.decode(all_ids.data(), static_cast<int>(all_ids.size()));
+        if (strip_tags) {
+            write_final_sigma(full);
+        }
         normalize_transcript_whitespace(full);
         seg.text = full;
         {

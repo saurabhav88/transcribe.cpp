@@ -85,6 +85,11 @@ uint32_t next_code_point(const std::string & s, size_t & i) {
 
 const char * const kWordMarker = "\xE2\x96\x81";  // U+2581
 
+// Letters only: the Greek question mark and ano teleia are not among them.
+bool greek_letter(uint32_t cp) {
+    return in(cp, 0x0370, 0x0373) || cp == 0x0386 || in(cp, 0x0388, 0x03FF) || in(cp, 0x1F00, 0x1FFF);
+}
+
 // "<unk>" and the like.
 bool control_piece(const std::string & piece) {
     const size_t first = piece.find_first_not_of(" \t\r\n");
@@ -123,6 +128,25 @@ bool blocked_in_french(const std::string & piece) {
         }
     }
     return false;
+}
+
+uint32_t last_code_point(const std::string & s) {
+    uint32_t last = 0;
+    for (size_t i = 0; i < s.size();) {
+        last = next_code_point(s, i);
+    }
+    return last;
+}
+
+// The piece starts a new word or is punctuation, so the word before it has ended.
+bool starts_a_break(const std::string & piece) {
+    if (piece.compare(0, 3, kWordMarker) == 0) {
+        return true;
+    }
+    size_t         i     = 0;
+    const uint32_t first = next_code_point(piece, i);
+    return first == ' ' || (first < 0x80 && std::ispunct(static_cast<int>(first)) != 0) || neutral_punctuation(first) ||
+           first == 0x037E || first == 0x0387;
 }
 
 }  // namespace
@@ -199,6 +223,22 @@ int locked_choice(const float * scores, int n_scores, int blank_id, int choice, 
         }
     }
     return choice;
+}
+
+std::vector<uint8_t> mark_greek_final_sigma(const std::vector<const std::string *> & pieces,
+                                            const std::vector<uint8_t> &             special) {
+    std::vector<uint8_t> marks(pieces.size(), 0);
+    for (size_t i = 1; i < pieces.size(); ++i) {
+        if (*pieces[i] != "<unk>" || !greek_letter(last_code_point(*pieces[i - 1]))) {
+            continue;
+        }
+        size_t next = i + 1;
+        while (next < pieces.size() && (special[next] != 0 || pieces[next]->empty())) {
+            ++next;
+        }
+        marks[i] = next == pieces.size() || starts_a_break(*pieces[next]) ? 1 : 0;
+    }
+    return marks;
 }
 
 }  // namespace transcribe::parakeet

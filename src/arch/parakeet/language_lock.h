@@ -39,4 +39,12 @@ LanguageLock make_language_lock(const std::vector<std::string> & pieces, int bla
 // becomes blank, and a choice already inside the lock is returned as it is.
 int locked_choice(const float * scores, int n_scores, int blank_id, int choice, const LanguageLock & lock);
 
+// The multilingual vocabulary has no Greek final sigma: the model writes <unk>
+// where the letter belongs. One flag per emitted piece of a decode, set for the
+// <unk> pieces that stand straight after a Greek letter with the word ending
+// there: the end of the text, a space or punctuation. `special[i]` says that
+// piece i never reaches the text, so the look ahead passes over it.
+std::vector<uint8_t> mark_greek_final_sigma(const std::vector<const std::string *> & pieces,
+                                            const std::vector<uint8_t> &             special);
+
 }  // namespace transcribe::parakeet

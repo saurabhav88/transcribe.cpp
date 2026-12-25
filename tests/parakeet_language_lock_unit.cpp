@@ -107,6 +107,44 @@ void choices() {
           3);
 }
 
+void final_sigma() {
+    const std::string nu = "\xCE\xBD", word = M "\xCE\xB1", letters = "\xCE\xB9", question = "\xCD\xBE";
+    const std::string unk = "<unk>", tag = "<|en|>", stop = ".", latin = "ok", digit = "2", marker = M;
+
+    // Which piece of `pieces` got marked, as a bit per position.
+    const auto marks = [](const std::vector<std::string> & pieces) {
+        std::vector<const std::string *> views;
+        std::vector<uint8_t>             special;
+        for (const std::string & piece : pieces) {
+            views.push_back(&piece);
+            special.push_back(!piece.empty() && piece.front() == '<' ? 1 : 0);
+        }
+        long long bits = 0;
+        const std::vector<uint8_t> found = pk::mark_greek_final_sigma(views, special);
+        for (size_t i = 0; i < found.size(); ++i) {
+            bits |= found[i] != 0 ? 1LL << i : 0;
+        }
+        return bits;
+    };
+    check("sigma at the end of the text", marks({ nu, unk }), 2);
+    check("sigma before a new word", marks({ nu, unk, word }), 2);
+    check("sigma before a full stop", marks({ nu, unk, stop }), 2);
+    check("sigma before a Greek question mark", marks({ nu, unk, question }), 2);
+    check("not inside a Greek word", marks({ nu, unk, letters }), 0);
+    check("not before Latin letters", marks({ nu, unk, latin }), 0);
+    check("not before a digit", marks({ nu, unk, digit }), 0);
+    check("a special piece after it is passed over: the word goes on", marks({ nu, unk, tag, letters }), 0);
+    check("a special piece after it is passed over: the word ends", marks({ nu, unk, tag, word }), 2);
+    check("a special piece after it is passed over: the text ends", marks({ nu, unk, tag }), 2);
+    check("two unknowns give one sigma", marks({ nu, unk, unk, word }), 2);
+    check("two unknowns inside a word give none", marks({ nu, unk, unk, letters }), 0);
+    check("not at the start", marks({ unk, word }), 0);
+    check("not after a Latin word", marks({ latin, unk }), 0);
+    check("not after a bare word marker", marks({ marker, unk }), 0);
+    check("not after punctuation", marks({ stop, unk }), 0);
+    check("an empty decode has no marks", marks({}), 0);
+}
+
 // A decoder over two words and blank that wants word 0 on frame 0 and blank
 // everywhere else. With word 0 locked out it must write word 1 instead.
 void in_the_decoder() {
@@ -192,6 +230,7 @@ void in_the_decoder() {
 int main(void) {
     rules();
     choices();
+    final_sigma();
     in_the_decoder();
     return g_failures == 0 ? 0 : 1;
 }
