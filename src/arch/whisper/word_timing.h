@@ -96,8 +96,9 @@ VoiceMap voice_map(const float * pcm, int n_samples);
 void dtw_calibrate(TimedWord & word, const VoiceMap & voice, double duration_s);
 
 // The segment-edge corrections can move a word into its neighbour (seen up to
-// 0.6 s). No word starts before the one in front of it ends. `previous_end`
-// carries over from segment to segment and window to window.
-void keep_in_order(std::vector<TimedWord> & words, double & previous_end);
+// 0.6 s). Starts are the exact part and ends are not: the earlier word's end
+// gives way, and a start moves only when the starts themselves are out of
+// order. Takes each word with the one before it, across segments and windows.
+void keep_in_order(int64_t previous_t0, int64_t & previous_t1, int64_t & t0, int64_t & t1);
 
 }  // namespace transcribe::whisper

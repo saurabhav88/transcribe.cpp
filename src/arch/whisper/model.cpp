@@ -1788,7 +1788,6 @@ transcribe_status whisper_run(transcribe_session *          session,
     const VoiceMap voice           = want_words ? voice_map(pcm, n_samples) : VoiceMap{};
     const double   audio_s         = static_cast<double>(n_samples) / 16000.0;
     double         last_speech_end = 0.0;  // seconds; alignment fixups
-    double         last_word_end   = 0.0;  // seconds; keeps word rows in order
     int64_t        t_words_us      = 0;
 
     int seek = 0;
@@ -2697,7 +2696,6 @@ transcribe_status whisper_run(transcribe_session *          session,
                     dtw_calibrate(w, voice, audio_s);
                 }
                 join_marks(seg_words[k]);
-                keep_in_order(seg_words[k], last_word_end);
                 for (const auto & w : seg_words[k]) {
                     const size_t a = w.text.find_first_not_of(' ');
                     if (a == std::string::npos) {
@@ -2708,6 +2706,10 @@ transcribe_status whisper_run(transcribe_session *          session,
                     we.t0_ms     = static_cast<int64_t>(std::llround(std::max(0.0, w.t0) * 1000.0));
                     we.t1_ms     = std::max(we.t0_ms, static_cast<int64_t>(std::llround(w.t1 * 1000.0)));
                     we.seg_index = static_cast<int>(first_new_segment + k);
+                    if (!cc->words.empty()) {
+                        transcribe_session::WordEntry & before = cc->words.back();
+                        keep_in_order(before.t0_ms, before.t1_ms, we.t0_ms, we.t1_ms);
+                    }
                     cc->words.push_back(std::move(we));
                 }
                 seg.n_words = static_cast<int>(cc->words.size()) - seg.first_word;

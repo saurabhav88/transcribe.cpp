@@ -488,12 +488,10 @@ void dtw_calibrate(TimedWord & word, const VoiceMap & voice, double duration_s) 
     word.t1 = std::max(word.t0, std::min(word.t1, static_cast<double>(runs.back().second + 1) / 100.0));
 }
 
-void keep_in_order(std::vector<TimedWord> & words, double & previous_end) {
-    for (auto & w : words) {
-        w.t0         = std::max(w.t0, previous_end);
-        w.t1         = std::max(w.t1, w.t0);
-        previous_end = w.t1;
-    }
+void keep_in_order(int64_t previous_t0, int64_t & previous_t1, int64_t & t0, int64_t & t1) {
+    t0          = std::max(t0, previous_t0);
+    previous_t1 = std::min(previous_t1, t0);
+    t1          = std::max(t1, t0);
 }
 
 }  // namespace transcribe::whisper

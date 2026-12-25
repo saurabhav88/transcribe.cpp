@@ -132,16 +132,20 @@ void a_window_without_audio_gives_no_words() {
 
 // Segment corrections can leave a word starting inside the one before it.
 void words_stay_in_order() {
-    std::vector<TimedWord> first        = { word(" a", 1, 1.0, 1.6) };
-    std::vector<TimedWord> second       = { word(" b", 1, 1.0, 1.2), word(" c", 1, 1.5, 2.0) };
-    double                 previous_end = 0.0;
-    transcribe::whisper::keep_in_order(first, previous_end);
-    transcribe::whisper::keep_in_order(second, previous_end);
-    CHECK(near(second[0].t0, 1.6));
-    CHECK(near(second[0].t1, 1.6));
-    CHECK(near(second[1].t0, 1.6));
-    CHECK(near(second[1].t1, 2.0));
-    CHECK(near(previous_end, 2.0));
+    using transcribe::whisper::keep_in_order;
+    // One end far too late: that end alone is shortened.
+    int64_t a0 = 1000, a1 = 11000, b0 = 1500, b1 = 1800, c0 = 2000, c1 = 2400;
+    keep_in_order(a0, a1, b0, b1);
+    keep_in_order(b0, b1, c0, c1);
+    CHECK(a1 == 1500);
+    CHECK(b0 == 1500 && b1 == 1800);
+    CHECK(c0 == 2000 && c1 == 2400);
+
+    // Starts out of order: the later start moves up and the earlier end follows.
+    int64_t d0 = 2000, d1 = 2200, e0 = 1000, e1 = 1200;
+    keep_in_order(d0, d1, e0, e1);
+    CHECK(e0 == 2000 && e1 == 2000);
+    CHECK(d1 == 2000);
 }
 
 // A prompt of sot, notimestamps, two text tokens and eot. Each row that the
