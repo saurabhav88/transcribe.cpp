@@ -24,7 +24,6 @@
 #include "conformer/conformer.h"
 #include "ggml.h"
 #include "transcribe-debug.h"
-#include "transcribe-env.h"
 #include "transcribe-log.h"
 #include "weights.h"
 
@@ -83,15 +82,6 @@ ggml_tensor * mha_encoder(ggml_context * ctx,
     ggml_tensor * v = ggml_mul_mat(ctx, v_w, x);
     if (v_b != nullptr) {
         v = ggml_add(ctx, v, v_b);
-    }
-
-    // Half precision K and V, as whisper.cpp gives them to flash attention. Off
-    // unless asked for: it changes punctuation and word endings in a few
-    // transcripts, so it has to earn its place on a measured speed gain.
-    static const bool half_kv = transcribe::env::flag("TRANSCRIBE_WHISPER_ENC_KV_F16");
-    if (use_flash && half_kv) {
-        k = ggml_cast(ctx, k, GGML_TYPE_F16);
-        v = ggml_cast(ctx, v, GGML_TYPE_F16);
     }
 
     // Split into heads: [d_model, T] -> [head_dim, n_heads, T] ->
