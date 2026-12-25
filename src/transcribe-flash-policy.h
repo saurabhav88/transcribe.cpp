@@ -12,6 +12,12 @@
 
 namespace transcribe::flash {
 
+// Whether flash attention is on by default for the device that was actually
+// opened. Off for Intel graphics, on for other graphics and for the processor.
+// `is_gpu` is false for the processor backend; `device_description` is ggml's
+// description of the device (the card's own name), and may be null.
+bool default_on(bool is_gpu, const char * device_description);
+
 // Apply the TRANSCRIBE_NO_FLASH / TRANSCRIBE_FORCE_FLASH environment
 // overrides to a pair of encoder/decoder flash flags. Either override forces
 // both flags in the same direction; if both are set, FORCE wins. The flags

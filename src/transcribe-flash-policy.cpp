@@ -4,9 +4,23 @@
 
 #include "transcribe-flash-policy.h"
 
+#include <cctype>
+#include <string>
+
 #include "transcribe-env.h"
 
 namespace transcribe::flash {
+
+bool default_on(bool is_gpu, const char * device_description) {
+    if (!is_gpu || device_description == nullptr) {
+        return true;
+    }
+    std::string name(device_description);
+    for (char & c : name) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return name.find("intel") == std::string::npos;
+}
 
 void apply_env_overrides(bool & encoder_use_flash, bool & decoder_use_flash) {
     if (transcribe::env::flag("TRANSCRIBE_NO_FLASH")) {

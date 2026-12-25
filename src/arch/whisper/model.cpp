@@ -560,9 +560,13 @@ transcribe_status whisper_init_context(transcribe_model *                model,
     cc->n_threads = params->n_threads;
     cc->kv_type   = params->kv_type;
 
-    // Whisper defaults: both flash-on (see WhisperSession). Env overrides below.
-    cc->encoder_use_flash = true;
-    cc->decoder_use_flash = true;
+    // Flash on unless the opened device is Intel graphics. Env overrides below.
+    ggml_backend_dev_t dev = ggml_backend_get_device(static_cast<WhisperModel *>(model)->plan.primary);
+    const bool         is_gpu = dev != nullptr && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU;
+    const bool         flash  = transcribe::flash::default_on(
+        is_gpu, dev != nullptr ? ggml_backend_dev_description(dev) : nullptr);
+    cc->encoder_use_flash = flash;
+    cc->decoder_use_flash = flash;
     transcribe::flash::apply_env_overrides(cc->encoder_use_flash, cc->decoder_use_flash);
 
     *out_ctx = cc.release();

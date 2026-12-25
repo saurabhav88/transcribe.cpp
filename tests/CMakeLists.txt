@@ -311,6 +311,21 @@ transcribe_apply_warnings(transcribe_whisper_word_timing_unit)
 add_test(NAME transcribe_whisper_word_timing_unit COMMAND transcribe_whisper_word_timing_unit)
 
 # -----------------------------------------------------------------------------
+# Which opened devices get flash attention by default (pure host, no model)
+
+add_executable(transcribe_flash_policy_unit
+    flash_policy_unit.cpp)
+
+target_link_libraries(transcribe_flash_policy_unit PRIVATE transcribe)
+
+target_include_directories(transcribe_flash_policy_unit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src)
+
+transcribe_apply_warnings(transcribe_flash_policy_unit)
+
+add_test(NAME transcribe_flash_policy_unit COMMAND transcribe_flash_policy_unit)
+
+# -----------------------------------------------------------------------------
 # Phrase boosting automaton (pure host, no model)
 
 add_executable(transcribe_phrase_boost_unit
