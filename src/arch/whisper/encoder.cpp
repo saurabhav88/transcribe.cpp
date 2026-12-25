@@ -24,6 +24,7 @@
 #include "conformer/conformer.h"
 #include "ggml.h"
 #include "transcribe-debug.h"
+#include "transcribe-env.h"
 #include "transcribe-log.h"
 #include "weights.h"
 
@@ -84,6 +85,15 @@ ggml_tensor * mha_encoder(ggml_context * ctx,
         v = ggml_add(ctx, v, v_b);
     }
 
+    // Half precision K and V, as whisper.cpp gives them to flash attention. Off
+    // unless asked for: it changes punctuation and word endings in a few
+    // transcripts, so it has to earn its place on a measured speed gain.
+    static const bool half_kv = transcribe::env::flag("TRANSCRIBE_WHISPER_ENC_KV_F16");
+    if (use_flash && half_kv) {
+        k = ggml_cast(ctx, k, GGML_TYPE_F16);
+        v = ggml_cast(ctx, v, GGML_TYPE_F16);
+    }
+
     // Split into heads: [d_model, T] -> [head_dim, n_heads, T] ->
     // permute to [head_dim, T, n_heads] so flash_attn / manual path
     // both see the canonical layout.
@@ -98,12 +108,8 @@ ggml_tensor * mha_encoder(ggml_context * ctx,
 
     ggml_tensor * o;
     if (use_flash) {
-        // flash_attn_ext wants q/k/v contiguous.
-        ggml_tensor * q_c = ggml_cont(ctx, q);
-        ggml_tensor * k_c = ggml_cont(ctx, k);
-        ggml_tensor * v_c = ggml_cont(ctx, v);
-        o                 = ggml_flash_attn_ext(ctx, q_c, k_c, v_c, nullptr, scale, 0.0f, 0.0f);
-        o                 = ggml_reshape_2d(ctx, o, d_model, T);
+        o = ggml_flash_attn_ext(ctx, q, k, v, nullptr, scale, 0.0f, 0.0f);
+        o = ggml_reshape_2d(ctx, o, d_model, T);
     } else {
         // Manual attention path: mul_mat(K, Q) gives [T_k, T_q, n_heads]
         // per the standard cohere pattern.
