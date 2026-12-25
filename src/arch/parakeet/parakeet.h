@@ -341,6 +341,9 @@ struct ParakeetSession final : public transcribe_session {
     // Vocabulary biasing, rebuilt only when the run's terms change.
     std::vector<std::string> boost_terms;
     transcribe::PhraseBoost  boost;
+    // The alphabet lock, rebuilt only when the run's language changes.
+    std::string              lock_language;
+    LanguageLock             lock;
 
     // Multitalker bundle scratch: streaming-diarizer AOSC/FIFO state for
     // the embedded sortformer forward (diarize=ON runs only).

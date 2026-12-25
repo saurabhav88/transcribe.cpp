@@ -980,17 +980,27 @@ static int biased_argmax(const float *                   token_logits,
                          int                             blank_id,
                          const transcribe::PhraseBoost * boost,
                          int                             boost_state,
-                         std::vector<float> &            scratch) {
+                         std::vector<float> &            scratch,
+                         const LanguageLock *            lock) {
     const int unbiased = argmax_range(token_logits, n_token_cls);
-    if (boost == nullptr || boost->empty() || unbiased == blank_id) {
+    if (unbiased == blank_id) {
         return unbiased;
     }
-    scratch.assign(token_logits, token_logits + n_token_cls);
-    boost->apply(boost_state, scratch.data(), n_token_cls, blank_id);
-    if (blank_id >= 0 && blank_id < n_token_cls) {
-        scratch[static_cast<size_t>(blank_id)] = -std::numeric_limits<float>::infinity();
+    const float * scores = token_logits;
+    int           choice = unbiased;
+    if (boost != nullptr && !boost->empty()) {
+        scratch.assign(token_logits, token_logits + n_token_cls);
+        boost->apply(boost_state, scratch.data(), n_token_cls, blank_id);
+        if (blank_id >= 0 && blank_id < n_token_cls) {
+            scratch[static_cast<size_t>(blank_id)] = -std::numeric_limits<float>::infinity();
+        }
+        scores = scratch.data();
+        choice = argmax_range(scores, n_token_cls);
     }
-    return argmax_range(scratch.data(), n_token_cls);
+    if (lock != nullptr) {
+        choice = locked_choice(scores, n_token_cls, blank_id, choice, *lock);
+    }
+    return choice;
 }
 
 // Entropy-based confidence over a token-logit slice. Mirrors the
@@ -1048,7 +1058,8 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
                                     int                             d_enc,
                                     int                             n_threads,
                                     std::vector<TdtToken> &         out_tokens,
-                                    const transcribe::PhraseBoost * boost) {
+                                    const transcribe::PhraseBoost * boost,
+                                    const LanguageLock *            lock) {
     if (enc_out == nullptr || T_enc <= 0 || d_enc <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -1163,7 +1174,7 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
         const float * token_logits    = logits.data();
         const float * duration_logits = logits.data() + n_token_cls;
 
-        const int pred_token = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted);
+        const int pred_token = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted, lock);
         const int decision   = argmax_range(duration_logits, n_dur);
         const int duration   = w.tdt_durations[static_cast<size_t>(decision)];
 
@@ -1298,7 +1309,8 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
                                      int                             d_enc,
                                      int                             n_threads,
                                      std::vector<TdtToken> &         out_tokens,
-                                     const transcribe::PhraseBoost * boost) {
+                                     const transcribe::PhraseBoost * boost,
+                                     const LanguageLock *            lock) {
     if (enc_out == nullptr || T_enc <= 0 || d_enc <= 0) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -1389,7 +1401,7 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
 
         // RNNT joint output is just `n_token_cls` floats (no duration extras).
         const float * token_logits = logits.data();
-        const int     pred_token   = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted);
+        const int     pred_token   = biased_argmax(token_logits, n_token_cls, blank_id, boost, boost_state, boosted, lock);
 
         if (iter == 1 && transcribe::debug::enabled()) {
             const long long s_h = H;

@@ -29,6 +29,7 @@
 
 #include "ggml-backend.h"
 #include "ggml.h"
+#include "language_lock.h"
 #include "transcribe-phrase-boost.h"
 #include "transcribe.h"
 
@@ -223,13 +224,17 @@ struct TdtToken {
 // `boost`, when non-null and non-empty, biases the token argmax toward the
 // caller's vocabulary terms (transcribe_run_params::vocabulary); see
 // transcribe-phrase-boost.h. Token confidences stay the model's own.
+//
+// `lock`, when non-null and non-empty, keeps written words inside the chosen
+// language's script; see language_lock.h.
 transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
                                     const float *                   enc_out,
                                     int                             T_enc,
                                     int                             d_enc,
                                     int                             n_threads,
                                     std::vector<TdtToken> &         out_tokens,
-                                    const transcribe::PhraseBoost * boost = nullptr);
+                                    const transcribe::PhraseBoost * boost = nullptr,
+                                    const LanguageLock *            lock  = nullptr);
 
 // Run RNNT greedy decode end-to-end. Same predictor + joint code as TDT,
 // but the joint emits `vocab+1` logits (no duration extras) and the step
@@ -242,7 +247,8 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
                                      int                             d_enc,
                                      int                             n_threads,
                                      std::vector<TdtToken> &         out_tokens,
-                                     const transcribe::PhraseBoost * boost = nullptr);
+                                     const transcribe::PhraseBoost * boost = nullptr,
+                                     const LanguageLock *            lock  = nullptr);
 
 // Streaming variant of RNN-T greedy decode. Consumes T_enc_new encoder
 // frames (the chunk just produced) and APPENDS emitted tokens to

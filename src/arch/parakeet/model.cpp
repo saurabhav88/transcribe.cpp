@@ -994,6 +994,25 @@ static const transcribe::PhraseBoost * vocabulary_boost(ParakeetSession *       
     return pc->boost.empty() ? nullptr : &pc->boost;
 }
 
+// The alphabet lock for this run's language, or nullptr when there is none.
+static const LanguageLock * run_language_lock(ParakeetSession *             pc,
+                                              const ParakeetModel *         pm,
+                                              const transcribe_run_params * params) {
+    const char *      asked    = (params != nullptr) ? params->language : nullptr;
+    const std::string language = (asked != nullptr) ? asked : "";
+    if (language != pc->lock_language) {
+        std::vector<std::string> pieces;
+        const int                n = pm->host_decoder.blank_id + 1;
+        pieces.reserve(static_cast<size_t>(n));
+        for (int id = 0; id < n; ++id) {
+            pieces.push_back(id < pm->tok.n_tokens() ? pm->tok.token(id) : std::string());
+        }
+        pc->lock          = make_language_lock(pieces, pm->host_decoder.blank_id, language.c_str());
+        pc->lock_language = language;
+    }
+    return pc->lock.empty() ? nullptr : &pc->lock;
+}
+
 // Host-side TDT/RNNT/CTC decode + public result-hierarchy build for one
 // utterance's encoder output. `enc` is the row-major [T_enc, d_enc]
 // activation for ONE utterance; utt_index >= 0 tags the per-utterance
@@ -1033,11 +1052,11 @@ static transcribe_status decode_and_populate(ParakeetSession *             pc,
         switch (pm->host_decoder.head_kind) {
             case HostHeadKind::TDT:
                 st = decode_tdt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens,
-                                       vocabulary_boost(pc, pm, params));
+                                       vocabulary_boost(pc, pm, params), run_language_lock(pc, pm, params));
                 break;
             case HostHeadKind::RNNT:
                 st = decode_rnnt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens,
-                                        vocabulary_boost(pc, pm, params));
+                                        vocabulary_boost(pc, pm, params), run_language_lock(pc, pm, params));
                 break;
             case HostHeadKind::CTC:
                 st = decode_ctc_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens);
