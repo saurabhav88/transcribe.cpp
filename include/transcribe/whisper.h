@@ -136,9 +136,9 @@ struct transcribe_whisper_run_ext {
     float no_speech_thold;         /* default 0.6             */
 
     /*
-     * Seed for the sampler at temperature > 0. 0 = nondeterministic
-     * (matches the whisper.cpp convention). A nonzero seed produces
-     * reproducible output across runs at matching temperatures.
+     * Seed for the sampler at temperature > 0. 0 = a fixed seed, so the
+     * same audio gives the same text on every run. Another value gives
+     * another draw, reproducible as well.
      * Ignored when temperature == 0.0 (greedy decode is deterministic
      * by construction).
      */
@@ -175,12 +175,12 @@ struct transcribe_whisper_chunk_trace {
     uint64_t struct_size;
     int64_t  t0_ms;
     int64_t  t1_ms;
-    float    temperature_used; /* the tier that was accepted */
+    float    temperature_used; /* the tier whose text was kept */
     float    compression_ratio;
     float    avg_logprob;
     float    no_speech_prob;
     bool     no_speech_triggered; /* chunk output was discarded */
-    int32_t  n_fallbacks;         /* tiers tried before accept (0 = tier 0 accepted) */
+    int32_t  n_fallbacks;         /* retries that ran (0 = tier 0 accepted) */
 };
 
 TRANSCRIBE_API void transcribe_whisper_chunk_trace_init(struct transcribe_whisper_chunk_trace * out);

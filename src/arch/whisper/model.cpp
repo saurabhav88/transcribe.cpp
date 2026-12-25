@@ -6,6 +6,7 @@
 
 #include "decoder.h"
 #include "encoder.h"
+#include "fallback_pick.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml.h"
@@ -929,6 +930,18 @@ transcribe_status load_mel_from_ref(const char * ref_dir, int n_mels, int n_mel_
 
 namespace {
 
+// Seed 0 means this one: the same audio gives the same text on every run.
+constexpr uint32_t kDefaultSeed = 0x5733B17Eu;
+
+// What one temperature gave, kept in case none passes.
+struct WhisperTry {
+    std::vector<int32_t> ids;
+    std::vector<int32_t> text_ids;
+    float                temperature;
+    float                compression_ratio;
+    float                avg_logprob;
+};
+
 bool whisper_has_generic_prompt(const transcribe_run_params * params) {
     return params != nullptr && (params->n_vocabulary > 0 || transcribe::prompting::has_text(params->prompt));
 }
@@ -1631,7 +1644,7 @@ transcribe_status whisper_run(transcribe_session *          session,
     const transcribe_whisper_run_ext * wp = (params != nullptr && params->family != nullptr) ?
                                                 reinterpret_cast<const transcribe_whisper_run_ext *>(params->family) :
                                                 &default_wp;
-    std::mt19937                       rng(wp->seed != 0 ? wp->seed : std::random_device{}());
+    std::mt19937                       rng(wp->seed != 0 ? wp->seed : kDefaultSeed);
 
     // Prompt + condition_on_prev_tokens setup. HF raises ValueError when
     // prompt_condition_type=="all-segments" without condition_on_prev_tokens;
@@ -2041,8 +2054,9 @@ transcribe_status whisper_run(transcribe_session *          session,
 
         // Temperature fallback setup. Per-chunk tuple [t0, t0+dt, ...] up to
         // 1.0; default [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]. A tier is accepted when
-        // compression_ratio < thold AND avg_logprob > thold; if all fail, keep
-        // the last tier's output. Thresholds use INF sentinels to mean disabled.
+        // compression_ratio < thold AND avg_logprob > thold; if all fail,
+        // pick_failed_try chooses among them. Thresholds use INF sentinels to
+        // mean disabled.
         std::vector<float> temperatures;
         temperatures.push_back(wp->temperature);
         if (wp->temperature_inc > 0.0f) {
@@ -2051,8 +2065,8 @@ transcribe_status whisper_run(transcribe_session *          session,
             }
         }
 
-        // Accepted-tier output (commits every tier so the last-fallback
-        // is returned when no tier passes thresholds).
+        // Accepted-tier output. Every tier commits here; when none passes,
+        // the pick after the loop replaces it.
         std::vector<int32_t> accepted_generated_ids;
         std::vector<int32_t> accepted_generated_text_ids;
         float                accepted_T           = 0.0f;
@@ -2143,6 +2157,11 @@ transcribe_status whisper_run(transcribe_session *          session,
             cc->kv_cache.cross_populated = true;
         }
 
+        // What each tier gave, for the case where none passes.
+        std::vector<WhisperTry>                     tier_tries;
+        std::vector<transcribe::whisper::FailedTry> tier_scores;
+        bool                                        tier_passed = false;
+
         // ----- Tier loop (temperature fallback) -----
         for (size_t ti = 0; ti < temperatures.size(); ++ti) {
             const float tier_T = temperatures[ti];
@@ -2156,6 +2175,7 @@ transcribe_status whisper_run(transcribe_session *          session,
             generated_text_ids.clear();
             tier_hit_eos             = false;
             double sum_logprob       = 0.0;
+            double sum_logprob_t1    = 0.0;  // the same at temperature 1
             int    n_logprob_samples = 0;
 
             // Dump gate: references were captured at T=0, so only tier 0 of the
@@ -2281,6 +2301,7 @@ transcribe_status whisper_run(transcribe_session *          session,
                     float         lp                    = 0.0f;
                     next_id                             = sample_argmax_and_logprob(last_logits, &lp);
                     sum_logprob += lp;
+                    sum_logprob_t1 += lp;
                     cc->perf.prompt_cpu_sample.add(ggml_time_us() - t_prompt_sample_start);
                 } else {
                     const int64_t t_prompt_sample_start = ggml_time_us();
@@ -2289,6 +2310,7 @@ transcribe_status whisper_run(transcribe_session *          session,
 
                     const int64_t t_prompt_lp_start = ggml_time_us();
                     sum_logprob += logprob_of_token_hf(last_logits, next_id, tier_T);
+                    sum_logprob_t1 += logprob_of_token_hf(last_logits, next_id, 1.0f);
                     cc->perf.prompt_cpu_logprob.add(ggml_time_us() - t_prompt_lp_start);
                 }
                 n_logprob_samples += 1;
@@ -2497,6 +2519,7 @@ transcribe_status whisper_run(transcribe_session *          session,
                     float         lp                  = 0.0f;
                     next_id                           = sample_argmax_and_logprob(last_logits, &lp);
                     sum_logprob += lp;
+                    sum_logprob_t1 += lp;
                     cc->perf.step_cpu_sample.add(ggml_time_us() - t_step_sample_start);
                 } else {
                     const int64_t t_step_sample_start = ggml_time_us();
@@ -2505,6 +2528,7 @@ transcribe_status whisper_run(transcribe_session *          session,
 
                     const int64_t t_step_lp_start = ggml_time_us();
                     sum_logprob += logprob_of_token_hf(last_logits, next_id, tier_T);
+                    sum_logprob_t1 += logprob_of_token_hf(last_logits, next_id, 1.0f);
                     cc->perf.step_cpu_logprob.add(ggml_time_us() - t_step_lp_start);
                 }
                 n_logprob_samples += 1;
@@ -2542,9 +2566,8 @@ transcribe_status whisper_run(transcribe_session *          session,
             const bool no_speech_should_skip =
                 no_speech_prob > wp->no_speech_thold && tier_avg_logprob < wp->logprob_thold;
 
-            // Commit the tier's output unconditionally so the last-tried tier
-            // wins when no tier passes (matches HF generate_with_fallback). A
-            // no_speech_should_skip is discarded below after recording metrics.
+            // Commit the tier's output unconditionally. A no_speech_should_skip
+            // is discarded below after recording metrics.
             accepted_generated_ids      = generated_ids;
             accepted_generated_text_ids = generated_text_ids;
             accepted_T                  = tier_T;
@@ -2557,8 +2580,25 @@ transcribe_status whisper_run(transcribe_session *          session,
                 break;
             }
             if (comp_ok && lp_ok) {
+                tier_passed = true;
                 break;
             }
+            tier_tries.push_back(
+                { generated_ids, generated_text_ids, tier_T, tier_comp_ratio, tier_avg_logprob });
+            tier_scores.push_back({ !comp_ok, n_logprob_samples > 0 ?
+                                                  static_cast<float>(sum_logprob_t1 / n_logprob_samples) :
+                                                  -std::numeric_limits<float>::infinity() });
+        }
+
+        // No tier passed: the try to keep is not simply the hottest one.
+        // n_fallbacks still counts the retries that ran.
+        if (!tier_passed && !no_speech_fired_this_chunk && !tier_tries.empty()) {
+            const WhisperTry & kept     = tier_tries[transcribe::whisper::pick_failed_try(tier_scores)];
+            accepted_generated_ids      = kept.ids;
+            accepted_generated_text_ids = kept.text_ids;
+            accepted_T                  = kept.temperature;
+            accepted_compression        = kept.compression_ratio;
+            accepted_avg_logprob        = kept.avg_logprob;
         }
 
         // Hand off the accepted tier to segment emission. A no-speech-fired
@@ -3385,17 +3425,17 @@ transcribe_status whisper_run_batch(transcribe_session *          session,
 
     // Per-utterance working + accepted state.
     std::vector<std::vector<int32_t>> gen(static_cast<size_t>(n)), gen_text(static_cast<size_t>(n));
-    std::vector<double>               sumlp(static_cast<size_t>(n), 0.0);
+    std::vector<double>               sumlp(static_cast<size_t>(n), 0.0), sumlp_t1(static_cast<size_t>(n), 0.0);
     std::vector<int>                  nlp(static_cast<size_t>(n), 0);
     std::vector<char>                 fin(static_cast<size_t>(n), 0), hit_eos(static_cast<size_t>(n), 0);
     std::vector<int32_t>              next_tok(static_cast<size_t>(n), 0);
     std::vector<float>                ns_prob(static_cast<size_t>(n), 0.0f);
-    std::vector<std::vector<int32_t>> acc_gen(static_cast<size_t>(n)), acc_gen_text(static_cast<size_t>(n));
-    std::vector<char>                 acc_hit_eos(static_cast<size_t>(n), 0);
     std::vector<char>                 accepted_done(static_cast<size_t>(n), 0);
+    std::vector<std::vector<WhisperTry>>                     tier_tries(static_cast<size_t>(n));
+    std::vector<std::vector<transcribe::whisper::FailedTry>> tier_scores(static_cast<size_t>(n));
     std::vector<std::mt19937>         rng(static_cast<size_t>(n));
     {
-        const uint32_t base_seed = wp->seed != 0 ? wp->seed : 0x5733B17Eu;
+        const uint32_t base_seed = wp->seed != 0 ? wp->seed : kDefaultSeed;
         for (int b = 0; b < n; ++b) {
             rng[b].seed(base_seed + static_cast<uint32_t>(b));
         }
@@ -3416,6 +3456,7 @@ transcribe_status whisper_run_batch(transcribe_session *          session,
             lp = logprob_of_token_hf(lb, id, T);
         }
         sumlp[b] += lp;
+        sumlp_t1[b] += T <= 0.0f ? lp : logprob_of_token_hf(lb, id, 1.0f);
         nlp[b] += 1;
         return id;
     };
@@ -3428,6 +3469,7 @@ transcribe_status whisper_run_batch(transcribe_session *          session,
             gen[b].clear();
             gen_text[b].clear();
             sumlp[b]    = 0.0;
+            sumlp_t1[b] = 0.0;
             nlp[b]      = 0;
             hit_eos[b]  = 0;
             fin[b]      = !valid[b];
@@ -3622,28 +3664,28 @@ transcribe_status whisper_run_batch(transcribe_session *          session,
             const float comp_ratio = compute_compression_ratio_hf(comp_tail, vocab_size);
             const float avg_lp =
                 nlp[b] > 0 ? static_cast<float>(sumlp[b] / nlp[b]) : -std::numeric_limits<float>::infinity();
-            // Record this tier's output (last tier wins if none accepts).
-            acc_gen[b]      = gen[b];
-            acc_gen_text[b] = gen_text[b];
-            acc_hit_eos[b]  = hit_eos[b];
-
             const bool comp_ok = comp_ratio <= wp->compression_ratio_thold;
             const bool lp_ok   = avg_lp >= wp->logprob_thold;
             const bool ns_skip = ns_prob[b] > wp->no_speech_thold && avg_lp < wp->logprob_thold;
             if (ns_skip) {
                 finalize(b, std::vector<int32_t>{}, std::vector<int32_t>{});
             } else if (comp_ok && lp_ok) {
-                finalize(b, acc_gen[b], acc_gen_text[b]);
+                finalize(b, gen[b], gen_text[b]);
+            } else {
+                // escalate to the next tier
+                tier_tries[b].push_back({ gen[b], gen_text[b], temperatures[ti], comp_ratio, avg_lp });
+                tier_scores[b].push_back({ !comp_ok, nlp[b] > 0 ? static_cast<float>(sumlp_t1[b] / nlp[b]) :
+                                                                  -std::numeric_limits<float>::infinity() });
             }
-            // else: escalate to the next tier.
         }
     }
-    // Tiers exhausted: keep the last-tier output for anyone still unaccepted.
+    // Tiers exhausted: the same pick as for one take, for anyone still unaccepted.
     for (int b = 0; b < n; ++b) {
         if (!valid[b] || accepted_done[b]) {
             continue;
         }
-        finalize(b, acc_gen[b], acc_gen_text[b]);
+        const WhisperTry & kept = tier_tries[b][transcribe::whisper::pick_failed_try(tier_scores[b])];
+        finalize(b, kept.ids, kept.text_ids);
     }
     dec_us += ggml_time_us() - t_dec0;
     // Patch decode timings now that dec_us is known (finalize ran earlier).

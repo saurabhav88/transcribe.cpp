@@ -172,6 +172,36 @@ void test_multilingual(const char * model_path) {
         }
     }
 
+    // No temperature passes: the try kept is a sure one, not the hottest,
+    // and it is the same on every run.
+    {
+        transcribe_run_params rp;
+        transcribe_run_params_init(&rp);
+        rp.language = "en";
+        transcribe_whisper_run_ext wp;
+        transcribe_whisper_run_ext_init(&wp);
+        wp.logprob_thold   = 10.0f;  // out of reach, so every temperature fails
+        wp.no_speech_thold = TRANSCRIBE_WHISPER_THOLD_DISABLED;
+        rp.family          = &wp.ext;
+        std::string first;
+        for (int run = 0; run < 2; ++run) {
+            st = transcribe_run(ctx, jfk.data(), static_cast<int>(jfk.size()), &rp);
+            CHECK(st == TRANSCRIBE_OK);
+            const char * text = transcribe_full_text(ctx);
+            CHECK(contains(text, "fellow Americans"));
+            transcribe_whisper_chunk_trace tr;
+            transcribe_whisper_chunk_trace_init(&tr);
+            CHECK(transcribe_get_whisper_chunk_trace(ctx, 0, &tr) == TRANSCRIBE_OK);
+            CHECK(tr.n_fallbacks == 5);
+            CHECK(tr.temperature_used < 1.0f);
+            if (run == 0) {
+                first = text != nullptr ? text : "";
+            } else {
+                CHECK(text != nullptr && first == text);
+            }
+        }
+    }
+
     // Special-token literals embedded in initial_prompt must be
     // rejected with INVALID_ARG, matching the GGUF path. The .bin
     // vocab does not store "<|en|>" / "<|notimestamps|>" / "<|0.00|>"

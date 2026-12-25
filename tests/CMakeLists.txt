@@ -345,6 +345,12 @@ target_include_directories(transcribe_whisper_logit_math_unit PRIVATE ${CMAKE_SO
 transcribe_apply_warnings(transcribe_whisper_logit_math_unit)
 add_test(NAME transcribe_whisper_logit_math_unit COMMAND transcribe_whisper_logit_math_unit)
 
+# Which try is kept when no temperature passed (no model file).
+add_executable(transcribe_whisper_fallback_pick_unit whisper_fallback_pick_unit.cpp)
+target_include_directories(transcribe_whisper_fallback_pick_unit PRIVATE ${CMAKE_SOURCE_DIR}/src)
+transcribe_apply_warnings(transcribe_whisper_fallback_pick_unit)
+add_test(NAME transcribe_whisper_fallback_pick_unit COMMAND transcribe_whisper_fallback_pick_unit)
+
 # The same rule through a real session on every device of this machine
 add_executable(transcribe_flash_init_unit
     flash_init_unit.cpp)
