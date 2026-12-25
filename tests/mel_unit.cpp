@@ -347,7 +347,53 @@ void test_sentence_mean() {
 
 }  // namespace
 
+// Whisper pads a short window with silence without computing it: the frames a
+// full computation gives for digital silence are all per_utterance_silence(max),
+// and the frames before them do not change when the zeros after the audio are cut.
+void test_per_utterance_silence() {
+    transcribe::MelConfig cfg;
+    cfg.sample_rate = 16000;
+    cfg.num_mels    = 80;
+    cfg.n_fft       = 400;
+    cfg.win_length  = 400;
+    cfg.hop_length  = 160;
+    cfg.f_min       = 0.0f;
+    cfg.f_max       = 8000.0f;
+    cfg.normalize   = "per_utterance";
+    cfg.pad_mode    = "reflect";
+    const transcribe::MelFrontend mel(cfg);
+
+    constexpr int      k_audio = 24037;  // 1.5 s, not a whole number of hops
+    std::vector<float> full(48000, 0.0f);
+    for (int i = 0; i < k_audio; ++i) {
+        full[static_cast<size_t>(i)] = 0.3f * std::sin(0.11f * i) + 0.05f * std::sin(1.7f * i);
+    }
+    std::vector<float> cut(full.begin(), full.begin() + ((k_audio + 400 + 2 * 160 - 1) / 160) * 160);
+
+    std::vector<float> full_mel, cut_mel;
+    int                n_mels = 0, full_frames = 0, cut_frames = 0;
+    CHECK(mel.compute(full.data(), full.size(), full_mel, n_mels, full_frames) == TRANSCRIBE_OK);
+    CHECK(mel.compute(cut.data(), cut.size(), cut_mel, n_mels, cut_frames) == TRANSCRIBE_OK);
+    CHECK(full_frames == 300);
+    CHECK(cut_frames < full_frames);
+
+    const float silence = transcribe::MelFrontend::per_utterance_silence(
+        *std::max_element(cut_mel.begin(), cut_mel.end()));
+    for (int m = 0; m < n_mels; ++m) {
+        for (int t = 0; t < full_frames; ++t) {
+            const float whole = full_mel[static_cast<size_t>(m * full_frames + t)];
+            if (t < cut_frames) {
+                CHECK(whole == cut_mel[static_cast<size_t>(m * cut_frames + t)]);
+            } else {
+                CHECK_NEAR(whole, silence, 1e-6);
+            }
+        }
+        CHECK_NEAR(cut_mel[static_cast<size_t>(m * cut_frames + cut_frames - 1)], silence, 1e-6);
+    }
+}
+
 int main() {
+    test_per_utterance_silence();
     test_window();
     test_mel_filterbank();
     test_n_frames_for();

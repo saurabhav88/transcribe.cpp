@@ -1358,11 +1358,12 @@ transcribe_status whisper_run(transcribe_session *          session,
     //      drift. The default path exercises the production frontend.
     //
     //   2. C++ MelFrontend (default):
-    //      - Short-form (n_samples <= fe_n_samples): pad PCM to fe_n_samples
-    //        (480000) -> exactly fe_nb_max_frames (3000) mel frames.
-    //      - Long-form (> fe_n_samples): compute mel on raw audio (HF does the
-    //        same — only short-form pads to 30s). The seek loop slices
-    //        3000-frame windows and zero-pads the trailing short window.
+    //      - Short-form (n_samples <= fe_n_samples): compute the audio and a
+    //        short run of zeros, then repeat the silent last frame up to
+    //        fe_nb_max_frames (3000): the features of the full 30 s.
+    //      - Long-form (> fe_n_samples): compute mel on raw audio. The seek
+    //        loop slices 3000-frame windows and pads the trailing short
+    //        window with silence.
     const int  n_mels                 = cm->hparams.enc_num_mel_bins;
     const int  n_mel_frames_per_chunk = cm->hparams.fe_nb_max_frames > 0 ? cm->hparams.fe_nb_max_frames : 3000;
     const int  n_samples_per_chunk    = cm->hparams.fe_n_samples > 0 ? cm->hparams.fe_n_samples : 480000;
@@ -1373,6 +1374,7 @@ transcribe_status whisper_run(transcribe_session *          session,
     const bool is_short_form          = (n_samples <= n_samples_per_chunk);
 
     const int64_t t_mel_start      = ggml_time_us();
+    float         mel_pad_value    = 0.0f;  // silence, once the features are computed
     int           total_mel_frames = 0;
     bool          mel_from_ref     = false;
 #ifdef TRANSCRIBE_ENABLE_VALIDATION_HOOKS
@@ -1397,8 +1399,15 @@ transcribe_status whisper_run(transcribe_session *          session,
         const float *      pcm_in   = pcm;
         size_t             pcm_in_n = static_cast<size_t>(n_samples);
         if (is_short_form) {
-            pcm_work.assign(static_cast<size_t>(n_samples_per_chunk), 0.0f);
-            const int n_copy = std::min(n_samples, n_samples_per_chunk);
+            // Only the audio plus enough zeros that the last frame is pure
+            // silence; the rest of the window repeats that frame below, which
+            // gives the features of the full 30 s without computing them.
+            const size_t hop  = static_cast<size_t>(cm->mel->config().hop_length);
+            const size_t tail = static_cast<size_t>(cm->mel->config().n_fft) + 2 * hop - 1;
+            pcm_work.assign(std::min(static_cast<size_t>(n_samples_per_chunk),
+                                     (static_cast<size_t>(n_samples) + tail) / hop * hop),
+                            0.0f);
+            const int n_copy = std::min(n_samples, static_cast<int>(pcm_work.size()));
             std::memcpy(pcm_work.data(), pcm, static_cast<size_t>(n_copy) * sizeof(float));
             pcm_in   = pcm_work.data();
             pcm_in_n = pcm_work.size();
@@ -1415,7 +1424,7 @@ transcribe_status whisper_run(transcribe_session *          session,
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "whisper run: mel n_mels %d != expected %d", mel_n_mels, n_mels);
             return TRANSCRIBE_ERR_GGUF;
         }
-        if (is_short_form && mel_n_frames != n_mel_frames_per_chunk) {
+        if (is_short_form && mel_n_frames > n_mel_frames_per_chunk) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                     "whisper run: short-form mel has %d frames, "
                     "expected %d",
@@ -1433,7 +1442,21 @@ transcribe_status whisper_run(transcribe_session *          session,
                     mel_mn[static_cast<size_t>(m) * mel_n_frames + t];
             }
         }
-        total_mel_frames = mel_n_frames;
+        // A window shorter than 30 s is padded with silence, as whisper.cpp
+        // does by appending zeros to the audio. Padding the features with 0.0
+        // (a moderate noise level) instead made long recordings stop early.
+        if (cm->mel->config().normalize == "per_utterance" && !cc->mel_buf.empty()) {
+            mel_pad_value = transcribe::MelFrontend::per_utterance_silence(
+                *std::max_element(cc->mel_buf.begin(), cc->mel_buf.end()));
+        }
+        if (is_short_form && mel_n_frames < n_mel_frames_per_chunk) {
+            const size_t row = static_cast<size_t>(mel_n_mels);
+            cc->mel_buf.resize(row * static_cast<size_t>(n_mel_frames_per_chunk));
+            for (size_t t = static_cast<size_t>(mel_n_frames); t < static_cast<size_t>(n_mel_frames_per_chunk); ++t) {
+                std::copy_n(cc->mel_buf.begin() + (mel_n_frames - 1) * row, row, cc->mel_buf.begin() + t * row);
+            }
+        }
+        total_mel_frames = is_short_form ? n_mel_frames_per_chunk : mel_n_frames;
     }
     cc->t_mel_us = ggml_time_us() - t_mel_start;
 
@@ -1805,10 +1828,11 @@ transcribe_status whisper_run(transcribe_session *          session,
         const bool    is_first_chunk = (seek == 0);
         const int64_t time_offset_ms = static_cast<int64_t>(seek) * 10;
 
-        // Slice + zero-pad the mel window to n_mel_frames_per_chunk (pad after
-        // the real frames, matching HF's F.pad). seek_num_frames is the real
-        // (unpadded) frame count and the max `seek` can advance per iteration.
-        std::vector<float> chunk_mel(static_cast<size_t>(n_mels) * static_cast<size_t>(n_mel_frames_per_chunk), 0.0f);
+        // Slice the mel window and pad it to n_mel_frames_per_chunk with silence
+        // (see mel_pad_value). seek_num_frames is the real (unpadded) frame
+        // count and the max `seek` can advance per iteration.
+        std::vector<float> chunk_mel(static_cast<size_t>(n_mels) * static_cast<size_t>(n_mel_frames_per_chunk),
+                                     mel_pad_value);
         const int          seek_num_frames = std::min(total_mel_frames - seek, n_mel_frames_per_chunk);
         const int          frames_avail    = seek_num_frames;
         std::memcpy(chunk_mel.data(), &cc->mel_buf[static_cast<size_t>(seek) * static_cast<size_t>(n_mels)],

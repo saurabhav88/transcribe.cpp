@@ -19,6 +19,7 @@
 
 #include "transcribe.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -165,6 +166,12 @@ class MelFrontend {
                               int &                out_n_frames,
                               int                  n_threads  = 0,
                               int                  out_frames = 0) const;
+
+    // The value a frame of digital silence takes in compute()'s "per_utterance"
+    // output whose largest value is `max_value`: log10(1e-10), clamped to the
+    // largest log value minus 8, then (x + 4) / 4. Lets a caller pad a short
+    // window with silence without computing those frames.
+    static float per_utterance_silence(float max_value) { return std::max(-1.5f, max_value - 2.0f); }
 
     // Number of mel bins (matches MelConfig::num_mels).
     int num_mels() const { return cfg_.num_mels; }
