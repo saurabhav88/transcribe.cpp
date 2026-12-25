@@ -120,6 +120,9 @@ void merge_punctuation(std::vector<TimedWord> & words) {
             }
         }
 
+        // An entry the first pass emptied matches here too (the empty string is
+        // in every string). Nothing moves, and `previous` stays the last real
+        // word, as in the reference.
         size_t i = 0;
         for (size_t k = 1; k < words.size(); ++k) {
             TimedWord & previous  = words[i];
@@ -292,6 +295,9 @@ double dtw_word_times(std::vector<std::vector<TimedWord>> & segments, const std:
         }
     }
     if (words.empty() || token_frames.size() < n_tokens + 1) {
+        for (auto & segment : segments) {
+            segment.clear();  // nothing to align against: report no words, not words at zero
+        }
         return 0.0;
     }
     size_t at = 0;
@@ -401,6 +407,9 @@ constexpr int    kVoiceFrame     = 160;   // 10 ms at 16 kHz
 constexpr double kAlignShift     = 0.06;  // seconds
 constexpr long   kPartingSilence = 15;    // frames
 constexpr long   kLeftover       = 25;    // frames
+constexpr long   kSpill          = 8;     // frames: the shift above and a little more
+constexpr long   kLimitBlock     = 100;   // frames that share one voice limit
+constexpr long   kLimitReach     = 300;   // frames on each side that set it
 
 }  // namespace
 
@@ -419,8 +428,21 @@ VoiceMap voice_map(const float * pcm, int n_samples) {
         }
         map.rms[static_cast<size_t>(f)] = static_cast<float>(std::sqrt(sum / kVoiceFrame + 1e-12));
     }
-    map.threshold = std::max(3.0f * percentile(map.rms, 0.10), 0.03f * percentile(map.rms, 0.90));
+    // One limit per second, from the sound around it, so that a quiet speaker is
+    // not judged against a loud one. The cap keeps speech without pauses, whose
+    // quietest tenth is speech, from counting its own soft sounds as silence.
+    for (long block = 0; block * kLimitBlock < n; ++block) {
+        const long               mid = block * kLimitBlock + kLimitBlock / 2;
+        const std::vector<float> around(map.rms.begin() + std::max(0L, mid - kLimitReach),
+                                        map.rms.begin() + std::min<long>(n, mid + kLimitReach));
+        const float              loud = percentile(around, 0.90);
+        map.limits.push_back(std::min(std::max(3.0f * percentile(around, 0.10), 0.03f * loud), 0.2f * loud));
+    }
     return map;
+}
+
+bool VoiceMap::voiced(long frame) const {
+    return rms[static_cast<size_t>(frame)] > limits[static_cast<size_t>(frame / kLimitBlock)];
 }
 
 void dtw_calibrate(TimedWord & word, const VoiceMap & voice, double duration_s) {
@@ -435,7 +457,7 @@ void dtw_calibrate(TimedWord & word, const VoiceMap & voice, double duration_s) 
     // frames or more (longer than a stop consonant's closure).
     std::vector<std::pair<long, long>> runs;  // first and last frame
     for (long f = begin; f < end; ++f) {
-        if (voice.rms[static_cast<size_t>(f)] <= voice.threshold) {
+        if (!voice.voiced(f)) {
             continue;
         }
         if (runs.empty() || f - runs.back().second > kPartingSilence) {
@@ -447,14 +469,31 @@ void dtw_calibrate(TimedWord & word, const VoiceMap & voice, double duration_s) 
     if (runs.empty()) {
         return;
     }
+    const auto length = [&runs](size_t i) { return runs[i].second - runs[i].first + 1; };
+    // The shift can push the end into the next word's first sound: a last
+    // stretch that short, cut off by the span's end and shorter than the one
+    // before it, is not this word's. Without this, a short word said before a
+    // pause would be taken for the leftover below and jump across the pause.
+    if (runs.size() > 1 && end < n && voice.voiced(end) && runs.back().second == end - 1 &&
+        length(runs.size() - 1) <= kSpill && length(runs.size() - 1) < length(runs.size() - 2)) {
+        runs.pop_back();
+    }
     // A word after a pause is aligned from the end of the word before it, so
     // its span can open with that word's tail: drop such short leftovers.
     size_t from = 0;
-    while (from + 1 < runs.size() && runs[from].second - runs[from].first + 1 <= kLeftover) {
+    while (from + 1 < runs.size() && length(from) <= kLeftover) {
         ++from;
     }
     word.t0 = std::max(word.t0, static_cast<double>(runs[from].first) / 100.0);
     word.t1 = std::max(word.t0, std::min(word.t1, static_cast<double>(runs.back().second + 1) / 100.0));
+}
+
+void keep_in_order(std::vector<TimedWord> & words, double & previous_end) {
+    for (auto & w : words) {
+        w.t0         = std::max(w.t0, previous_end);
+        w.t1         = std::max(w.t1, w.t0);
+        previous_end = w.t1;
+    }
 }
 
 }  // namespace transcribe::whisper

@@ -1788,6 +1788,7 @@ transcribe_status whisper_run(transcribe_session *          session,
     const VoiceMap voice           = want_words ? voice_map(pcm, n_samples) : VoiceMap{};
     const double   audio_s         = static_cast<double>(n_samples) / 16000.0;
     double         last_speech_end = 0.0;  // seconds; alignment fixups
+    double         last_word_end   = 0.0;  // seconds; keeps word rows in order
     int64_t        t_words_us      = 0;
 
     int seek = 0;
@@ -2663,7 +2664,8 @@ transcribe_status whisper_run(transcribe_session *          session,
                     ggml_backend_tensor_get(t, qk[h].data(), 0, ggml_nbytes(t));
                 }
                 // Only the real audio of the window, never its zero padding.
-                const int   real_frames = std::max(1, std::min(seek_num_frames, total_real_mel_frames - seek)) / 2;
+                // With under 20 ms of it there is nothing to align against.
+                const int   real_frames = std::max(0, std::min(seek_num_frames, total_real_mel_frames - seek)) / 2;
                 const float qk_scale =
                     1.0f / std::sqrt(static_cast<float>(cm->hparams.dec_d_model / cm->hparams.dec_n_heads));
                 const std::vector<int> starts = dtw_token_frames(
@@ -2695,6 +2697,7 @@ transcribe_status whisper_run(transcribe_session *          session,
                     dtw_calibrate(w, voice, audio_s);
                 }
                 join_marks(seg_words[k]);
+                keep_in_order(seg_words[k], last_word_end);
                 for (const auto & w : seg_words[k]) {
                     const size_t a = w.text.find_first_not_of(' ');
                     if (a == std::string::npos) {

@@ -49,6 +49,101 @@ std::vector<float> audio(double total_s, const std::vector<std::pair<double, dou
     return pcm;
 }
 
+// As audio(), with its own loudness for each stretch.
+std::vector<float> audio_levels(double total_s, const std::vector<std::vector<double>> & stretches) {
+    std::vector<float> pcm(static_cast<size_t>(total_s * 16000.0), 0.0f);
+    for (const auto & v : stretches) {
+        const auto level = static_cast<float>(v[2]);
+        for (size_t i = static_cast<size_t>(v[0] * 16000.0); i < static_cast<size_t>(v[1] * 16000.0); ++i) {
+            pcm[i] = i % 2 == 0 ? level : -level;
+        }
+    }
+    return pcm;
+}
+
+VoiceMap map_of(const std::vector<float> & pcm) {
+    return transcribe::whisper::voice_map(pcm.data(), static_cast<int>(pcm.size()));
+}
+
+// A short word said just before a pause: the shift pushes its end into the next
+// word's first sound. It stays where it was said and ends before the pause.
+void a_short_word_before_a_pause_stays() {
+    const VoiceMap map  = map_of(audio(3.0, {
+                                                { 0.0, 0.8 },
+                                                { 2.0, 2.8 }
+    }));
+    TimedWord      word_ = word(" I", 1, 0.54, 2.0);
+    transcribe::whisper::dtw_calibrate(word_, map, 3.0);
+    CHECK(near(word_.t0, 0.60));
+    CHECK(near(word_.t1, 0.80));
+}
+
+// One loud and one quiet speaker in one recording: the quiet one is judged
+// against the sound around them, not against the loud one.
+void a_quiet_speaker_is_judged_by_the_sound_around_them() {
+    const VoiceMap map   = map_of(audio_levels(15.0, {
+                                                       { 0.5,  2.0,  0.2   },
+                                                       { 2.5,  4.0,  0.2   },
+                                                       { 11.0, 12.0, 0.004 },
+                                                       { 12.6, 13.6, 0.004 }
+    }));
+    TimedWord      quiet = word(" soft", 1, 10.5, 11.9);
+    transcribe::whisper::dtw_calibrate(quiet, map, 15.0);
+    CHECK(near(quiet.t0, 11.0));
+}
+
+// Speech without a single pause: its softer sounds are still speech.
+void nonstop_speech_keeps_its_soft_sounds() {
+    std::vector<std::vector<double>> stretches;
+    for (int i = 0; i < 12; ++i) {
+        stretches.push_back({ i * 0.5, (i + 1) * 0.5, i % 2 == 0 ? 0.2 : 0.05 });
+    }
+    const VoiceMap map  = map_of(audio_levels(6.0, stretches));
+    TimedWord      soft = word(" soft", 1, 1.44, 2.24);
+    transcribe::whisper::dtw_calibrate(soft, map, 6.0);
+    CHECK(near(soft.t0, 1.50));
+    CHECK(near(soft.t1, 2.30));
+}
+
+// An entry emptied by the first pass must not collect or redirect later marks.
+void an_emptied_mark_does_not_pull_later_marks() {
+    std::vector<TimedWord> words = { word(" Hello", 1), word(" (", 1), word("world", 1), word(")", 1), word(".", 1) };
+    transcribe::whisper::merge_punctuation(words);
+    CHECK(words.size() == 2);
+    if (words.size() == 2) {
+        CHECK(words[0].text == " Hello");
+        CHECK(words[1].text == " (world).");
+        CHECK(words[1].tokens.size() == 4);
+    }
+}
+
+// A last window with no real audio left: no words, not words at time zero.
+void a_window_without_audio_gives_no_words() {
+    constexpr int            sot_len  = 1;
+    constexpr int            n_tokens = sot_len + 1 + 2 + 1;
+    const std::vector<float> head(static_cast<size_t>(n_tokens) * 32, 0.0f);
+    const std::vector<int>   starts =
+        transcribe::whisper::dtw_token_frames({ head }, n_tokens, 32, /*n_frames=*/0, sot_len, 1.0f);
+    CHECK(starts.empty());
+    std::vector<std::vector<TimedWord>> segments = { { word(" a", 1), word(" b", 1) } };
+    transcribe::whisper::dtw_word_times(segments, starts);
+    CHECK(segments[0].empty());
+}
+
+// Segment corrections can leave a word starting inside the one before it.
+void words_stay_in_order() {
+    std::vector<TimedWord> first        = { word(" a", 1, 1.0, 1.6) };
+    std::vector<TimedWord> second       = { word(" b", 1, 1.0, 1.2), word(" c", 1, 1.5, 2.0) };
+    double                 previous_end = 0.0;
+    transcribe::whisper::keep_in_order(first, previous_end);
+    transcribe::whisper::keep_in_order(second, previous_end);
+    CHECK(near(second[0].t0, 1.6));
+    CHECK(near(second[0].t1, 1.6));
+    CHECK(near(second[1].t0, 1.6));
+    CHECK(near(second[1].t1, 2.0));
+    CHECK(near(previous_end, 2.0));
+}
+
 // A prompt of sot, notimestamps, two text tokens and eot. Each row that the
 // path walks attends to its own block of frames.
 void alignment_follows_the_attention() {
@@ -205,5 +300,11 @@ int main() {
     marks_inside_a_word_join_it_again();
     a_long_first_word_after_a_pause_is_shortened();
     calibration_moves_later_and_cuts_silence();
+    a_short_word_before_a_pause_stays();
+    a_quiet_speaker_is_judged_by_the_sound_around_them();
+    nonstop_speech_keeps_its_soft_sounds();
+    an_emptied_mark_does_not_pull_later_marks();
+    a_window_without_audio_gives_no_words();
+    words_stay_in_order();
     return g_failures == 0 ? 0 : 1;
 }

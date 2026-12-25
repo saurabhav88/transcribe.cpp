@@ -77,10 +77,13 @@ void dtw_segment_fixups(std::vector<TimedWord> & words,
                         double                   median_duration,
                         double &                 last_speech_end);
 
-// Which 10 ms frames of the whole audio hold sound.
+// Which 10 ms frames of the whole audio hold sound, each judged against the
+// sound around it.
 struct VoiceMap {
-    std::vector<float> rms;
-    float              threshold = 0.0f;
+    std::vector<float> rms;     // per frame
+    std::vector<float> limits;  // per second of audio: louder than this is sound
+
+    bool voiced(long frame) const;
 };
 
 VoiceMap voice_map(const float * pcm, int n_samples);
@@ -91,5 +94,10 @@ VoiceMap voice_map(const float * pcm, int n_samples);
 // without the tail of the word before it. Times are seconds from the start of
 // the audio. A span without any sound keeps its shifted times.
 void dtw_calibrate(TimedWord & word, const VoiceMap & voice, double duration_s);
+
+// The segment-edge corrections can move a word into its neighbour (seen up to
+// 0.6 s). No word starts before the one in front of it ends. `previous_end`
+// carries over from segment to segment and window to window.
+void keep_in_order(std::vector<TimedWord> & words, double & previous_end);
 
 }  // namespace transcribe::whisper
