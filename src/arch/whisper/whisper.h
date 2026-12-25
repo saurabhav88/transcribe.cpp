@@ -296,6 +296,9 @@ struct WhisperModel final : public transcribe_model {
 };
 
 struct WhisperSession final : public transcribe_session {
+    // Every run works on the same 30 s window, so the workspace never grows.
+    bool keeps_scratch_between_runs() const noexcept override { return true; }
+
     // Currently-allocated capacity of compute_ctx (mem_size). Used by
     // ensure_compute_ctx to decide between ggml_reset (cheap reuse)
     // and ggml_free + ggml_init (only when more space is needed).

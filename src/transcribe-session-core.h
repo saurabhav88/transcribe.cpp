@@ -98,8 +98,14 @@ struct SessionCore {
     // Parakeet and Voxtral Realtime use per-chunk bounded stream workspaces;
     // Moonshine Streaming's decode graph cross-attends over the complete
     // committed stream, so its workspace grows with total stream length.
-    // Must not throw. Non-virtual: a family cannot opt out of the release.
+    // Must not throw. Non-virtual; the one opt-out is below.
     void release_scratch() noexcept;
+
+    // A family whose workspace has the same size for every run (a fixed audio
+    // window) may say true: the dispatcher then keeps it after a run that
+    // succeeded, sparing the next one a device allocation. Failed and aborted
+    // runs release as before.
+    virtual bool keeps_scratch_between_runs() const noexcept { return false; }
 
     SessionCore() = default;
     // Frees sched / compute_ctx after the derived destructors have run. The

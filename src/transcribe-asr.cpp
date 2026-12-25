@@ -1512,7 +1512,11 @@ static transcribe_status transcribe_run_impl(struct transcribe_session *        
     // throw) always does.
     transcribe::ScratchReleaseGuard scratch_release;
     scratch_release.session = session;
-    return run_one_inner(session, pcm, n_samples, params, &scratch_release.armed);
+    const transcribe_status status  = run_one_inner(session, pcm, n_samples, params, &scratch_release.armed);
+    if (scratch_release.armed && status == TRANSCRIBE_OK && session->keeps_scratch_between_runs()) {
+        scratch_release.armed = false;
+    }
+    return status;
 }
 
 // Batch run (offline)

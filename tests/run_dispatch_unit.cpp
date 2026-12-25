@@ -514,6 +514,38 @@ void test_release_scratch_after_run_and_batch() {
     g_run_throw = false;
 }
 
+// A family with a fixed window keeps its workspace after a run that succeeded,
+// and only then.
+struct KeepingSession final : public transcribe_session {
+    int releases = 0;
+
+    bool keeps_scratch_between_runs() const noexcept override { return true; }
+
+    void on_scratch_released() noexcept override { ++releases; }
+};
+
+void test_kept_scratch_is_released_on_failure_only() {
+    transcribe_model model;
+    model.arch = &run_validate_arch();
+
+    KeepingSession session;
+    session.model = &model;
+
+    transcribe_run_params params;
+    transcribe_run_params_init(&params);
+    g_run_validate_status = TRANSCRIBE_OK;
+
+    float pcm = 0.0f;
+    CHECK(transcribe_run(&session, &pcm, 1, &params) == TRANSCRIBE_OK);
+    CHECK(transcribe_run(&session, &pcm, 1, &params) == TRANSCRIBE_OK);
+    CHECK(session.releases == 0);
+
+    g_run_throw = true;
+    CHECK(transcribe_run(&session, &pcm, 1, &params) == TRANSCRIBE_ERR_OOM);
+    CHECK(session.releases == 1);
+    g_run_throw = false;
+}
+
 // ---------------------------------------------------------------------------
 // Serial batch fallback truncation: one truncated or repetition-stopped
 // utterance must not mark the rest (the flags are per-run state), and its
@@ -928,6 +960,7 @@ int main() {
     test_no_run_hook_clears_and_not_implemented();
     test_batch_serial_truncation_is_per_utterance();
     test_release_scratch_after_run_and_batch();
+    test_kept_scratch_is_released_on_failure_only();
     test_run_validate_failure_preserves_snapshot();
     test_run_validate_success_clears_and_runs();
     test_advisory_enum_validation();
