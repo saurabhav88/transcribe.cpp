@@ -63,9 +63,10 @@ double dtw_word_times(std::vector<std::vector<TimedWord>> & segments, const std:
 // The reference splits a word at a mark that has no space in front of it
 // ("d" + "'eau", "30" + ".000", "C" + "#"). This puts such words back together,
 // first start to last end, so the rows a caller gets are the words as written.
+// In a language written without spaces a single mark stays its own row.
 // Run it on one segment's words after every time correction, so the corrections
 // see the words the reference would.
-void join_marks(std::vector<TimedWord> & words);
+void join_marks(std::vector<TimedWord> & words, const std::string & language);
 
 struct SegmentBounds {
     double t0 = 0.0;

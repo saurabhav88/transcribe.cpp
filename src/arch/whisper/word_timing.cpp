@@ -63,6 +63,15 @@ void append_word(TimedWord & into, const TimedWord & from) {
 
 }  // namespace
 
+namespace {
+
+bool written_without_spaces(const std::string & language) {
+    return language == "zh" || language == "ja" || language == "th" || language == "lo" || language == "my" ||
+           language == "yue";
+}
+
+}  // namespace
+
 std::vector<TimedWord> split_into_words(const transcribe::Tokenizer & tok,
                                         const std::vector<int32_t> &  ids,
                                         const std::string &           language) {
@@ -83,8 +92,7 @@ std::vector<TimedWord> split_into_words(const transcribe::Tokenizer & tok,
     }
 
     // Languages written without spaces keep one word per code point.
-    if (language == "zh" || language == "ja" || language == "th" || language == "lo" || language == "my" ||
-        language == "yue") {
+    if (written_without_spaces(language)) {
         return pieces;
     }
 
@@ -342,11 +350,14 @@ double dtw_word_times(std::vector<std::vector<TimedWord>> & segments, const std:
     return median;
 }
 
-void join_marks(std::vector<TimedWord> & words) {
+void join_marks(std::vector<TimedWord> & words, const std::string & language) {
+    // Where words are spaced, a mark with no space in front belongs to the word
+    // before it, however short. Where they are not, only a longer piece does.
+    const size_t shortest = written_without_spaces(language) ? 2 : 1;
     size_t last = 0;
     for (size_t k = 1; k < words.size(); ++k) {
         const std::string & text = words[k].text;
-        if (!text.empty() && within(text.substr(0, 1), kAsciiPunctuation)) {
+        if (text.size() >= shortest && within(text.substr(0, 1), kAsciiPunctuation)) {
             words[last].t1 = words[k].t1;
             append_word(words[last], words[k]);
         } else if (++last != k) {

@@ -213,13 +213,13 @@ void no_text_crosses_a_segment() {
     CHECK(segments[2].size() == 1 && segments[2][0].text == ".");
 }
 
-std::vector<TimedWord> timed(const std::vector<std::string> & texts) {
+std::vector<TimedWord> timed(const std::vector<std::string> & texts, const char * language = "en") {
     std::vector<TimedWord> words;
     for (const auto & t : texts) {
         const double at = static_cast<double>(words.size());
         words.push_back(word(t, 1, at, at + 0.5));
     }
-    transcribe::whisper::join_marks(words);
+    transcribe::whisper::join_marks(words, language);
     return words;
 }
 
@@ -245,6 +245,10 @@ void marks_inside_a_word_join_it_again() {
     CHECK(timed({ " you", " &", " me" }).size() == 3);
     CHECK(timed({ "'em", " all" }).size() == 2);
     CHECK(timed({}).empty());
+    // Written without spaces, a mark has no space in front of it by nature, so a lone one stays its own row.
+    CHECK(timed({ "\xe3\x81\xaf", "@", "Open" }, "ja").size() == 3);
+    CHECK(timed({ "1", "+", "1", "=", "2" }, "ja").size() == 5);
+    CHECK(timed({ "30", ".000" }, "zh").size() == 1);
 }
 
 void a_long_first_word_after_a_pause_is_shortened() {

@@ -2718,7 +2718,7 @@ transcribe_status whisper_run(transcribe_session *          session,
                 for (auto & w : seg_words[k]) {
                     dtw_calibrate(w, voice, audio_s);
                 }
-                join_marks(seg_words[k]);
+                join_marks(seg_words[k], word_language);
                 for (const auto & w : seg_words[k]) {
                     const size_t a = w.text.find_first_not_of(' ');
                     if (a == std::string::npos) {
