@@ -105,6 +105,35 @@ void nonstop_speech_keeps_its_soft_sounds() {
     CHECK(near(soft.t1, 2.30));
 }
 
+// A short word alone in digital silence, as computer sound is between speakers:
+// less speech than a tenth of what sets the limit, so every value there is the
+// silence itself. The word is still cut back to its sound.
+void a_lone_word_in_digital_silence_is_trimmed() {
+    const VoiceMap map  = map_of(audio(10.0, {
+                                                 { 5.0, 5.4 }
+    }));
+    TimedWord      lone = word(" Yes.", 1, 2.0, 8.0);
+    transcribe::whisper::dtw_calibrate(lone, map, 10.0);
+    CHECK(std::fabs(lone.t0 - 5.0) <= 0.05);
+    CHECK(std::fabs(lone.t1 - 5.4) <= 0.05);
+}
+
+// Speech at about -50 dB is far above the quietest sound that counts.
+void quiet_speech_is_cut_like_loud_speech() {
+    const VoiceMap map         = map_of(audio_levels(4.0, {
+                                                              { 0.5, 1.0, 0.00316 },
+                                                              { 2.0, 2.8, 0.00316 }
+    }));
+    TimedWord      after_pause = word(" b", 1, 1.3, 2.4);
+    transcribe::whisper::dtw_calibrate(after_pause, map, 4.0);
+    CHECK(near(after_pause.t0, 2.0));
+    CHECK(near(after_pause.t1, 2.46));
+    TimedWord before_pause = word(" d", 1, 0.6, 1.6);
+    transcribe::whisper::dtw_calibrate(before_pause, map, 4.0);
+    CHECK(near(before_pause.t0, 0.66));
+    CHECK(near(before_pause.t1, 1.0));
+}
+
 // An entry emptied by the first pass must not collect or redirect later marks.
 void an_emptied_mark_does_not_pull_later_marks() {
     std::vector<TimedWord> words = { word(" Hello", 1), word(" (", 1), word("world", 1), word(")", 1), word(".", 1) };
@@ -318,6 +347,8 @@ int main() {
     a_short_word_before_a_pause_stays();
     a_quiet_speaker_is_judged_by_the_sound_around_them();
     nonstop_speech_keeps_its_soft_sounds();
+    a_lone_word_in_digital_silence_is_trimmed();
+    quiet_speech_is_cut_like_loud_speech();
     an_emptied_mark_does_not_pull_later_marks();
     a_window_without_audio_gives_no_words();
     words_stay_in_order();

@@ -421,6 +421,7 @@ constexpr long   kLeftover       = 25;    // frames
 constexpr long   kSpill          = 8;     // frames: the shift above and a little more
 constexpr long   kLimitBlock     = 100;   // frames that share one voice limit
 constexpr long   kLimitReach     = 300;   // frames on each side that set it
+constexpr float  kQuietestVoice  = 1e-4f;  // RMS, about -80 dB: nothing quieter is sound
 
 }  // namespace
 
@@ -442,12 +443,15 @@ VoiceMap voice_map(const float * pcm, int n_samples) {
     // One limit per second, from the sound around it, so that a quiet speaker is
     // not judged against a loud one. The cap keeps speech without pauses, whose
     // quietest tenth is speech, from counting its own soft sounds as silence.
+    // The floor is for digital silence, as between speakers in computer sound:
+    // where it fills the reach, every value above is the silence itself.
     for (long block = 0; block * kLimitBlock < n; ++block) {
         const long               mid = block * kLimitBlock + kLimitBlock / 2;
         const std::vector<float> around(map.rms.begin() + std::max(0L, mid - kLimitReach),
                                         map.rms.begin() + std::min<long>(n, mid + kLimitReach));
-        const float              loud = percentile(around, 0.90);
-        map.limits.push_back(std::min(std::max(3.0f * percentile(around, 0.10), 0.03f * loud), 0.2f * loud));
+        const float              loud  = percentile(around, 0.90);
+        const float              limit = std::min(std::max(3.0f * percentile(around, 0.10), 0.03f * loud), 0.2f * loud);
+        map.limits.push_back(std::max(limit, kQuietestVoice));
     }
     return map;
 }
