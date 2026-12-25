@@ -1550,6 +1550,7 @@ void restore_scratch_from_result(transcribe_session * s, const transcribe_sessio
     s->full_text         = rs.full_text;
     s->raw_text          = rs.raw_text;
     s->detected_language = rs.detected_language;
+    s->detected_language_logprob = rs.detected_language_logprob;
     s->result_kind       = rs.result_kind;
     s->has_result        = rs.has_result;
 }

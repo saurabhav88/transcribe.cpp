@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -139,6 +140,7 @@ struct transcribe_session : transcribe::SessionCore {
         std::string                      full_text;
         std::string                      raw_text;
         std::string                      detected_language;
+        std::optional<float>             detected_language_logprob;
         transcribe_timestamp_kind        result_kind = TRANSCRIBE_TIMESTAMPS_NONE;
         bool                             has_result  = false;
         transcribe_status                status      = TRANSCRIBE_OK;
@@ -168,6 +170,7 @@ struct transcribe_session : transcribe::SessionCore {
         rs.full_text         = full_text;
         rs.raw_text          = raw_text;
         rs.detected_language = detected_language;
+        rs.detected_language_logprob = detected_language_logprob;
         rs.result_kind       = result_kind;
         rs.has_result        = has_result;
         rs.status            = st;
@@ -184,6 +187,10 @@ struct transcribe_session : transcribe::SessionCore {
     // supplied a hint, family doesn't support LID) or detection produced
     // a non-language sentinel (e.g. SenseVoice's <|nospeech|>).
     std::string               detected_language;
+    // Log probability of detected_language among the model's languages, for a
+    // family that reports one. It is part of the result: it is cleared, captured
+    // per utterance and restored together with the code it describes.
+    std::optional<float>      detected_language_logprob;
     transcribe_timestamp_kind result_kind = TRANSCRIBE_TIMESTAMPS_NONE;
     bool                      has_result  = false;
 

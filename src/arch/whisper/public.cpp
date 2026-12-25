@@ -157,14 +157,14 @@ extern "C" transcribe_status transcribe_whisper_detect_language(struct transcrib
         // Detection did not run: the model has no language tokens (.en variants).
         return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
     }
-    if (wc->detected_language.empty() || !wc->ew_detected_language_logprob_valid) {
+    if (wc->detected_language.empty() || !wc->detected_language_logprob) {
         // Detection ran but produced no finite winner (non-finite logits):
         // report a backend failure, never a plausible confidence.
         return TRANSCRIBE_ERR_BACKEND;
     }
     std::strncpy(out_code, wc->detected_language.c_str(), out_code_cap - 1);
     out_code[out_code_cap - 1] = '\0';
-    *out_logprob               = wc->ew_detected_language_logprob;
+    *out_logprob               = *wc->detected_language_logprob;
     return TRANSCRIBE_OK;
 }
 
@@ -178,13 +178,10 @@ extern "C" transcribe_status transcribe_whisper_get_detected_language_logprob(co
     if (wc == nullptr) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
-    // A batch of several recordings leaves only the last one's score on the
-    // session while the visible result is the first one's: report none.
-    if (!wc->has_result || wc->batch_results.size() > 1 || !wc->ew_language_detection_ran ||
-        !wc->ew_detected_language_logprob_valid) {
+    if (!wc->has_result || !wc->detected_language_logprob) {
         return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
     }
-    *out_logprob = wc->ew_detected_language_logprob;
+    *out_logprob = *wc->detected_language_logprob;
     return TRANSCRIBE_OK;
 }
 

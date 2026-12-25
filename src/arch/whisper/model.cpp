@@ -1541,8 +1541,6 @@ transcribe_status whisper_run(transcribe_session *          session,
     cc->clear_result();
     cc->chunk_traces.clear();
     cc->ew_language_detection_ran          = false;
-    cc->ew_detected_language_logprob_valid = false;
-    cc->ew_detected_language_logprob       = 0.0f;
     std::vector<int32_t> all_text_ids;
     all_text_ids.reserve(256);
     // Unfiltered twin of all_text_ids: accepted ids INCLUDING timestamp and
@@ -1893,8 +1891,7 @@ transcribe_status whisper_run(transcribe_session *          session,
                     }
                 }
                 if (sum > 0.0 && std::isfinite(sum)) {
-                    cc->ew_detected_language_logprob       = static_cast<float>(-std::log(sum));
-                    cc->ew_detected_language_logprob_valid = true;
+                    cc->detected_language_logprob = static_cast<float>(-std::log(sum));
                 }
             }
             if (cc->ew_detect_language_only) {
